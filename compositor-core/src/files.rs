@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::app::{Notice, Waker};
-use crate::network::{Network, NodeId};
+use crate::network::{FrameMap, Network, NodeId};
 use crate::nodes::NodeKind;
 use crate::parameter::{Resolved, resolve};
 use crate::session::Session;
@@ -393,22 +393,35 @@ pub(crate) fn reading(resolved: &Resolved, files: &Files, frame: f64) -> Option<
     })
 }
 
-/// What each Reader with a file on the node's upstream, itself included, reads at a frame, in the
-/// order [`missing`](crate::missing) visits them. Empty if the network has no such node.
+/// What each Reader with a file on the node's upstream, itself included, reads when the node is
+/// asked for a frame, in the order [`missing`](crate::missing) visits them: once for each frame
+/// it is asked for. Empty if the network has no such node.
 pub fn readings(
     network: &Network,
     files: &Files,
     node: NodeId,
     frame: f64,
 ) -> Vec<(NodeId, Reading)> {
-    (network.upstream(node).into_iter())
-        .filter_map(|id| {
-            let reader = network.node(id).expect("upstream nodes exist");
-            if reader.kind != NodeKind::Reader || reader.problem().is_some() {
-                return None;
-            }
-            Some((id, reading(&resolve(reader, frame), files, frame)?))
-        })
+    let mut readings: Vec<(NodeId, f64, Reading)> = Vec::new();
+    for visit in network.upstream_maps(node) {
+        let reader = network.node(visit.node).expect("upstream nodes exist");
+        if reader.kind != NodeKind::Reader || reader.problem().is_some() {
+            continue;
+        }
+        let asked = visit.map.frame(frame);
+        // Maps that differ can ask for the same frame.
+        if readings
+            .iter()
+            .any(|&(id, at, _)| id == visit.node && at == asked)
+        {
+            continue;
+        }
+        if let Some(read) = reading(&resolve(reader, asked), files, asked) {
+            readings.push((visit.node, asked, read));
+        }
+    }
+    (readings.into_iter())
+        .map(|(id, _, read)| (id, read))
         .collect()
 }
 
@@ -435,7 +448,8 @@ pub(crate) fn scanned_end(resolved: &Resolved, files: &Files, parameter: &str) -
 }
 
 /// The frames the sequences the node's upstream Readers read span on the timeline, each moved by
-/// its Offset, resolved at the frame. `None` if none reads a sequence with both ends known.
+/// its Offset and by the shift of the node's frames to the Reader's, resolved at the frame the
+/// Reader is asked for. `None` if none reads a sequence with both ends known.
 pub fn input_range(
     network: &Network,
     files: &Files,
@@ -443,12 +457,14 @@ pub fn input_range(
     frame: f64,
 ) -> Option<(f64, f64)> {
     let mut span: Option<(f64, f64)> = None;
-    for id in network.upstream(node) {
-        let reader = network.node(id).expect("upstream nodes exist");
+    for visit in network.upstream_maps(node) {
+        let reader = network.node(visit.node).expect("upstream nodes exist");
         if reader.kind != NodeKind::Reader || reader.problem().is_some() {
             continue;
         }
-        let resolved = resolve(reader, frame);
+        // Asked at the node's frame plus the shift, the Reader's frame shows at its own less it.
+        let FrameMap::Shift(shift) = visit.map;
+        let resolved = resolve(reader, visit.map.frame(frame));
         let Some(path) = resolved.file("file") else {
             continue;
         };
@@ -459,7 +475,7 @@ pub fn input_range(
             continue;
         };
         let offset = resolved.float("offset").expect("a Reader has an Offset");
-        let (first, last) = (first as f64 + offset, last as f64 + offset);
+        let (first, last) = (first as f64 + offset - shift, last as f64 + offset - shift);
         span = Some(match span {
             Some((earliest, latest)) => (earliest.min(first), latest.max(last)),
             None => (first, last),

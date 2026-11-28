@@ -1988,7 +1988,7 @@ impl App {
         }
         let (files, frame) = (self.session.files(), self.session.frame());
         let name = |id| network.node(id).expect("upstream nodes exist").name();
-        for (id, what) in missing(network, viewed, frame) {
+        for (id, what) in missing(network, viewed) {
             let (label, lack) = match what {
                 Missing::Input(input) => (input.label, "is not connected"),
                 Missing::File(parameter) => (parameter.label, "is not set"),

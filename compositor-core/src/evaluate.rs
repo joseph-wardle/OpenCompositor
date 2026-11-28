@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use crate::files::{Files, reading, unanchored};
 use crate::image::{Image, Oversize, Plane, Window};
 use crate::kernels::cpu::Level;
-use crate::network::{Network, Node, NodeId};
+use crate::network::{Network, Node, NodeId, frame_map};
 use crate::nodes::{NodeKind, blur, exposure, merge, pointwise, premult, unpremult};
 use crate::parameter::{Resolved, resolve};
 use crate::read::{ReadError, read_image_until};
@@ -218,56 +218,75 @@ impl Recipe {
 /// frames has equal keys at both and its image is computed once: a still, or a sequence holding
 /// its last frame. Building one never reads the filesystem, only what scans found.
 ///
-/// Each upstream node is visited once, however many nodes take its image, and without recursion,
-/// however deep the chain.
+/// Each upstream node is visited once for each frame it is asked for, however many nodes take its
+/// image, and without recursion, however deep the chain.
 pub fn result_key(network: &Network, files: &Files, node: NodeId, frame: f64) -> Option<ResultKey> {
     network.node(node)?;
-    keys(network, files, frame, [node]).remove(&node)
+    keys(network, files, frame, [node]).remove(&asked(node, frame))
 }
 
-/// The key of every node in the network at a frame, each upstream node visited once.
+/// The key of every node in the network at a frame, and of each upstream node at every other
+/// frame a node asks of it, each built once.
 pub(crate) fn result_keys(
     network: &Network,
     files: &Files,
     frame: f64,
-) -> BTreeMap<NodeId, ResultKey> {
-    keys(network, files, frame, network.nodes().map(|(id, _)| id))
+) -> Vec<(NodeId, ResultKey)> {
+    let nodes = network.nodes().map(|(id, _)| id);
+    (keys(network, files, frame, nodes).into_iter())
+        .map(|((id, _), key)| (id, key))
+        .collect()
 }
 
-/// The keys of existing nodes and of everything upstream of them. A refused node takes nothing
-/// from its inputs, so a cycle, whose nodes are refused, is never followed.
+/// A node asked for a frame, as the frame's bits: frames' zeros are positive, so equal frames are
+/// equal bits.
+type Asked = (NodeId, u64);
+
+fn asked(node: NodeId, frame: f64) -> Asked {
+    (node, frame.to_bits())
+}
+
+/// The keys of existing nodes at the frame and of everything upstream of them at the frames they
+/// are asked for. A refused node takes nothing from its inputs, so a cycle, whose nodes are
+/// refused, is never followed.
 fn keys(
     network: &Network,
     files: &Files,
     frame: f64,
     nodes: impl IntoIterator<Item = NodeId>,
-) -> BTreeMap<NodeId, ResultKey> {
-    let mut built: BTreeMap<NodeId, ResultKey> = BTreeMap::new();
+) -> BTreeMap<Asked, ResultKey> {
+    let mut built: BTreeMap<Asked, ResultKey> = BTreeMap::new();
     let mut entered = BTreeSet::new();
     // A node is entered when it first reaches the top, pushing its inputs above it, and built
     // when it reaches the top again, after all of them.
-    let mut pending: Vec<NodeId> = nodes.into_iter().collect();
-    while let Some(&id) = pending.last() {
+    let mut pending: Vec<(NodeId, f64)> = nodes.into_iter().map(|id| (id, frame)).collect();
+    while let Some(&(id, frame)) = pending.last() {
         let current = network.node(id).expect("inputs name existing nodes");
-        if entered.insert(id) && current.problem().is_none() {
+        if entered.insert(asked(id, frame)) && current.problem().is_none() {
+            let inputs_frame = frame_map(current).frame(frame);
             let sources = current.inputs().map(|(_, source)| source);
-            pending.extend(sources.filter(|source| !entered.contains(source)));
+            pending.extend(
+                sources
+                    .filter(|&source| !entered.contains(&asked(source, inputs_frame)))
+                    .map(|source| (source, inputs_frame)),
+            );
             continue;
         }
         pending.pop();
-        if !built.contains_key(&id) {
+        if !built.contains_key(&asked(id, frame)) {
             let key = ResultKey::new(recipe(current, files, frame, &built));
-            built.insert(id, key);
+            built.insert(asked(id, frame), key);
         }
     }
     built
 }
 
-/// A node's recipe at a frame, from the keys of its inputs at that frame.
-fn recipe(node: &Node, files: &Files, frame: f64, built: &BTreeMap<NodeId, ResultKey>) -> Recipe {
+/// A node's recipe at a frame, from the keys of its inputs at the frame it asks of them.
+fn recipe(node: &Node, files: &Files, frame: f64, built: &BTreeMap<Asked, ResultKey>) -> Recipe {
+    let inputs_frame = frame_map(node).frame(frame);
     let key_of = |source: NodeId| -> ResultKey {
         built
-            .get(&source)
+            .get(&asked(source, inputs_frame))
             .expect("a node takes its inputs' keys only where the network has no cycle")
             .clone()
     };

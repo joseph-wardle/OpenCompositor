@@ -451,7 +451,7 @@ impl Session {
             .keys
             .retain(|failed| !inside.contains(&failed));
         let keys = result_keys(self.compiler.network(), &self.files, self.frame);
-        if keys.values().any(|key| key == origin) {
+        if keys.iter().any(|(_, key)| key == origin) {
             self.failures.keys.push(origin.clone());
         }
         self.present_failures()
