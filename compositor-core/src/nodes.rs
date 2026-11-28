@@ -7,6 +7,7 @@ pub(crate) mod merge;
 pub(crate) mod pointwise;
 pub(crate) mod premult;
 mod reader;
+pub(crate) mod time_offset;
 pub(crate) mod unpremult;
 
 use open_ng::Color;
@@ -22,6 +23,7 @@ pub enum NodeKind {
     Unpremult,
     Merge,
     Blur,
+    TimeOffset,
 }
 
 impl NodeKind {
@@ -34,6 +36,7 @@ impl NodeKind {
             NodeKind::Unpremult => &unpremult::NODE_TYPE,
             NodeKind::Merge => &merge::NODE_TYPE,
             NodeKind::Blur => &blur::NODE_TYPE,
+            NodeKind::TimeOffset => &time_offset::NODE_TYPE,
         }
     }
 
@@ -92,6 +95,7 @@ const NODE_KINDS: &[NodeKind] = &[
     NodeKind::Unpremult,
     NodeKind::Merge,
     NodeKind::Blur,
+    NodeKind::TimeOffset,
 ];
 
 /// Every node kind that can be created, in menu order.

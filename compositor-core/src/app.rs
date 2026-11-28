@@ -2031,11 +2031,15 @@ impl App {
             let Some(read) = reading.held() else {
                 continue;
             };
-            details.push(if id == viewed {
+            let detail = if id == viewed {
                 format!("holds frame {read}")
             } else {
                 format!("{} holds frame {read}", name(id))
-            });
+            };
+            // A Reader asked for two frames past one end holds the same frame at both.
+            if !details.contains(&detail) {
+                details.push(detail);
+            }
         }
         if details.is_empty() {
             details.push("empty".to_owned());

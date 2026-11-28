@@ -403,7 +403,7 @@ pub fn readings(
     frame: f64,
 ) -> Vec<(NodeId, Reading)> {
     let mut readings: Vec<(NodeId, f64, Reading)> = Vec::new();
-    for visit in network.upstream_maps(node) {
+    for visit in network.upstream_maps(node, frame) {
         let reader = network.node(visit.node).expect("upstream nodes exist");
         if reader.kind != NodeKind::Reader || reader.problem().is_some() {
             continue;
@@ -457,7 +457,7 @@ pub fn input_range(
     frame: f64,
 ) -> Option<(f64, f64)> {
     let mut span: Option<(f64, f64)> = None;
-    for visit in network.upstream_maps(node) {
+    for visit in network.upstream_maps(node, frame) {
         let reader = network.node(visit.node).expect("upstream nodes exist");
         if reader.kind != NodeKind::Reader || reader.problem().is_some() {
             continue;

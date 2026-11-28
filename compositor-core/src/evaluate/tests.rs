@@ -12,7 +12,7 @@ use crate::image::{Channel, Warning, Window};
 use crate::kernels::cpu;
 use crate::network::{Assignment, InputSlot};
 use crate::nodes::pointwise::{self, ChannelMap};
-use crate::parameter::Value;
+use crate::parameter::{Number, Samples, Value};
 
 const ORIGIN: Point = Point { x: 0.0, y: 0.0 };
 
@@ -241,6 +241,107 @@ fn a_missing_node_has_no_key() {
         result_key(&network, &Files::default(), NodeId(2), 1.0),
         None
     );
+}
+
+pub(crate) fn time_offset(offset: Option<f64>) -> Node {
+    let mut node = Node::new(NodeKind::TimeOffset, "TimeOffset", ORIGIN);
+    if let Some(offset) = offset {
+        node.set_value("offset", Value::Float(offset)).unwrap();
+    }
+    node
+}
+
+/// A Reader of a sequence no scan has found, so that it reads a file of its own at every frame.
+pub(crate) const PLATE: &str = "/shots/plate.####.exr";
+
+fn key_at(network: &Network, id: u64, frame: f64) -> ResultKey {
+    result_key(network, &Files::default(), NodeId(id), frame).unwrap()
+}
+
+#[test]
+fn a_time_offset_keys_as_its_source_at_the_frame_less_its_offset() {
+    let network = graph(
+        [reader(PLATE), time_offset(Some(10.0))],
+        &[(2, "source".into(), 1)],
+    );
+    assert_eq!(key_at(&network, 2, 20.0), key_at(&network, 1, 10.0));
+    assert_ne!(key_at(&network, 2, 20.0), key_at(&network, 1, 20.0));
+}
+
+#[test]
+fn offsets_add_through_a_chain_of_time_offsets() {
+    // At 20, the TimeOffsets ask the Reader for 5, which reads the file of its frame 4.
+    let mut offset = reader(PLATE);
+    offset.set_value("offset", Value::Float(1.0)).unwrap();
+    let network = graph(
+        [
+            offset,
+            time_offset(Some(10.0)),
+            time_offset(Some(5.0)),
+            reader(PLATE),
+        ],
+        &[(2, "source".into(), 1), (3, "source".into(), 2)],
+    );
+    assert_eq!(key_at(&network, 3, 20.0), key_at(&network, 4, 4.0));
+}
+
+#[test]
+fn a_branch_and_its_offset_copy_key_the_shared_node_at_both_frames() {
+    let network = graph(
+        [reader(PLATE), time_offset(Some(10.0)), merge(None)],
+        &[
+            (2, "source".into(), 1),
+            (3, "background".into(), 1),
+            (3, ("layer", 1).into(), 2),
+        ],
+    );
+    let keys = result_keys(&network, &Files::default(), 20.0);
+    let of = |id| -> Vec<&ResultKey> {
+        (keys.iter())
+            .filter(|(node, _)| *node == NodeId(id))
+            .map(|(_, key)| key)
+            .collect()
+    };
+    let reader = of(1);
+    assert_eq!(reader.len(), 2);
+    assert!(reader.contains(&&key_at(&network, 1, 20.0)));
+    assert!(reader.contains(&&key_at(&network, 1, 10.0)));
+    assert!(of(2).is_empty(), "a time node's key is its source's");
+}
+
+#[test]
+fn a_keyed_parameter_upstream_of_a_time_offset_resolves_at_the_mapped_frame() {
+    let mut keyed = exposure(None);
+    let samples =
+        [(0.0, 0.0), (20.0, 2.0)].map(|(frame, stops)| (frame, Some(Number::Double(stops))));
+    keyed.animate("stops", Samples::new(samples.into()).unwrap());
+    let network = graph(
+        [
+            reader("a.exr"),
+            keyed,
+            time_offset(Some(10.0)),
+            reader("a.exr"),
+            exposure(Some(1.0)),
+        ],
+        &[
+            (2, "source".into(), 1),
+            (3, "source".into(), 2),
+            (5, "source".into(), 4),
+        ],
+    );
+    assert_eq!(key_at(&network, 3, 20.0), key_at(&network, 5, 20.0));
+}
+
+#[test]
+fn an_unconnected_time_offset_keys_as_the_empty_image() {
+    let network = graph(
+        [
+            time_offset(Some(10.0)),
+            Node::new(NodeKind::Reader, "Reader", ORIGIN),
+        ],
+        &[],
+    );
+    assert_eq!(key_at(&network, 1, 20.0), key_at(&network, 2, 20.0));
 }
 
 #[test]

@@ -1,5 +1,7 @@
 use super::*;
+use crate::evaluate::tests::{PLATE, graph, merge, reader, time_offset};
 use crate::fixtures::directory;
+use crate::parameter::Value;
 
 fn path(path: &str) -> Arc<Path> {
     Path::new(path).into()
@@ -120,4 +122,47 @@ fn a_rescan_reloads_each_frame_changed_new_or_gone() {
     let reloads = [1, 2, 3, 5].map(|frame| files.reloads(&plate.frame_path(frame)));
     assert_eq!(reloads, [1, 1, 1, 0]);
     assert_eq!(files.scan(plate.path()).unwrap().range(), Some((1, 5)));
+}
+
+#[test]
+fn readings_report_a_reader_once_per_frame_it_is_reached_at() {
+    // The Reader is asked for 20 by the background and by an Offset of 0, and for 10.
+    let network = graph(
+        [
+            reader(PLATE),
+            time_offset(Some(10.0)),
+            time_offset(Some(0.0)),
+            merge(None),
+        ],
+        &[
+            (2, "source".into(), 1),
+            (3, "source".into(), 1),
+            (4, "background".into(), 1),
+            (4, ("layer", 1).into(), 2),
+            (4, ("layer", 2).into(), 3),
+        ],
+    );
+    let plate = pattern(PLATE);
+    let read: Vec<(NodeId, PathBuf)> = (readings(&network, &Files::default(), NodeId(4), 20.0))
+        .into_iter()
+        .map(|(id, reading)| (id, reading.file().to_path_buf()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (NodeId(1), plate.frame_path(20)),
+            (NodeId(1), plate.frame_path(10))
+        ]
+    );
+}
+
+#[test]
+fn the_input_range_moves_by_the_offset() {
+    let mut plate = reader(PLATE);
+    plate.set_value("first", Value::Float(1.0)).unwrap();
+    plate.set_value("last", Value::Float(4.0)).unwrap();
+    let network = graph([plate, time_offset(Some(10.0))], &[(2, "source".into(), 1)]);
+    let range = |id| input_range(&network, &Files::default(), NodeId(id), 1.0);
+    assert_eq!(range(1), Some((1.0, 4.0)));
+    assert_eq!(range(2), Some((11.0, 14.0)));
 }

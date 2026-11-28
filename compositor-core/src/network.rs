@@ -9,8 +9,10 @@ use imbl::OrdMap;
 use imbl::ordmap::DiffItem;
 use open_ng::Point;
 
-use crate::nodes::{Expects, Makes, NodeInput, NodeKind};
-use crate::parameter::{Parameter, ParameterKind, Samples, Value, ValueError, describe, validate};
+use crate::nodes::{Expects, Makes, NodeInput, NodeKind, time_offset};
+use crate::parameter::{
+    Parameter, ParameterKind, Samples, Value, ValueError, describe, resolve, validate,
+};
 
 /// A node's identity: its prim's path, numbered for the session. An ID is never given to another
 /// path, so caches, loads in flight and OpenNG gestures cannot confuse two nodes, and a node an
@@ -279,8 +281,8 @@ impl FrameMap {
     }
 }
 
-/// The frame map of a node's kind, as its values set it.
-pub(crate) fn frame_map(node: &Node) -> FrameMap {
+/// The frame map of a node asked for a frame, as its values there set it.
+pub(crate) fn frame_map(node: &Node, frame: f64) -> FrameMap {
     match node.kind {
         NodeKind::Reader
         | NodeKind::Exposure
@@ -288,6 +290,7 @@ pub(crate) fn frame_map(node: &Node) -> FrameMap {
         | NodeKind::Unpremult
         | NodeKind::Merge
         | NodeKind::Blur => FrameMap::SAME,
+        NodeKind::TimeOffset => time_offset::frame_map(&resolve(node, frame)),
     }
 }
 
@@ -613,9 +616,10 @@ impl Network {
     }
 
     /// The node and every node upstream of it that it takes an image from, each with the map from
-    /// the node's frames to those it is asked for, in [`upstream`](Network::upstream)'s order:
-    /// once for each map it is reached by. Empty if the network has no such node.
-    pub(crate) fn upstream_maps(&self, node: NodeId) -> Vec<Visit> {
+    /// the frames asked of the node to those it is asked for, when the node is asked for `frame`,
+    /// in [`upstream`](Network::upstream)'s order: once for each map it is reached by. Empty if the
+    /// network has no such node.
+    pub(crate) fn upstream_maps(&self, node: NodeId, frame: f64) -> Vec<Visit> {
         let mut upstream = Vec::new();
         // By the whole map, not the frame it gives, so that a node held at one frame and shifted
         // to it are both visited.
@@ -634,7 +638,7 @@ impl Network {
             if current.problem.is_some() {
                 continue;
             }
-            let map = visit.map.then(frame_map(current));
+            let map = (visit.map).then(frame_map(current, visit.map.frame(frame)));
             // Reversed, so that the first input's chain is visited first.
             let sources: Vec<Visit> = (current.inputs())
                 .map(|(_, source)| Visit { node: source, map })
