@@ -664,7 +664,7 @@ impl Evaluator {
                 }
                 Recipe::Operation { kind, values, .. } => match kind {
                     NodeKind::Reader => unreachable!("a Reader's recipe is its file"),
-                    NodeKind::TimeOffset => {
+                    NodeKind::TimeOffset | NodeKind::FrameHold => {
                         unreachable!("a time node's key is its source's: it has no recipe")
                     }
                     NodeKind::Exposure => Ok(pointwise::record(

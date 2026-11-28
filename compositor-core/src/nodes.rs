@@ -3,6 +3,7 @@
 
 pub(crate) mod blur;
 pub(crate) mod exposure;
+pub(crate) mod frame_hold;
 pub(crate) mod merge;
 pub(crate) mod pointwise;
 pub(crate) mod premult;
@@ -24,6 +25,7 @@ pub enum NodeKind {
     Merge,
     Blur,
     TimeOffset,
+    FrameHold,
 }
 
 impl NodeKind {
@@ -37,6 +39,7 @@ impl NodeKind {
             NodeKind::Merge => &merge::NODE_TYPE,
             NodeKind::Blur => &blur::NODE_TYPE,
             NodeKind::TimeOffset => &time_offset::NODE_TYPE,
+            NodeKind::FrameHold => &frame_hold::NODE_TYPE,
         }
     }
 
@@ -96,6 +99,7 @@ const NODE_KINDS: &[NodeKind] = &[
     NodeKind::Merge,
     NodeKind::Blur,
     NodeKind::TimeOffset,
+    NodeKind::FrameHold,
 ];
 
 /// Every node kind that can be created, in menu order.

@@ -448,8 +448,8 @@ pub(crate) fn scanned_end(resolved: &Resolved, files: &Files, parameter: &str) -
 }
 
 /// The frames the sequences the node's upstream Readers read span on the timeline, each moved by
-/// its Offset and by the shift of the node's frames to the Reader's, resolved at the frame the
-/// Reader is asked for. `None` if none reads a sequence with both ends known.
+/// Reader is asked for. A Reader held at one frame spans none. `None` if none reads a sequence
+/// with both ends known.
 pub fn input_range(
     network: &Network,
     files: &Files,
@@ -463,7 +463,10 @@ pub fn input_range(
             continue;
         }
         // Asked at the node's frame plus the shift, the Reader's frame shows at its own less it.
-        let FrameMap::Shift(shift) = visit.map;
+        // A held Reader shows one frame at every frame, as a still does, and spans none.
+        let FrameMap::Shift(shift) = visit.map else {
+            continue;
+        };
         let resolved = resolve(reader, visit.map.frame(frame));
         let Some(path) = resolved.file("file") else {
             continue;

@@ -344,6 +344,61 @@ fn an_unconnected_time_offset_keys_as_the_empty_image() {
     assert_eq!(key_at(&network, 1, 20.0), key_at(&network, 2, 20.0));
 }
 
+pub(crate) fn frame_hold(frame: Option<f64>) -> Node {
+    let mut node = Node::new(NodeKind::FrameHold, "FrameHold", ORIGIN);
+    if let Some(frame) = frame {
+        node.set_value("frame", Value::Float(frame)).unwrap();
+    }
+    node
+}
+
+#[test]
+fn a_frame_hold_keys_alike_at_every_frame() {
+    let network = graph(
+        [reader(PLATE), frame_hold(Some(5.0))],
+        &[(2, "source".into(), 1)],
+    );
+    let held = key_at(&network, 1, 5.0);
+    assert_eq!(key_at(&network, 2, 1.0), held);
+    assert_eq!(key_at(&network, 2, 20.0), held);
+}
+
+#[test]
+fn an_unset_frame_hold_passes_its_source_through() {
+    let network = graph(
+        [reader(PLATE), frame_hold(None)],
+        &[(2, "source".into(), 1)],
+    );
+    assert_eq!(key_at(&network, 2, 20.0), key_at(&network, 1, 20.0));
+}
+
+#[test]
+fn an_offset_downstream_of_a_hold_leaves_it_held() {
+    let network = graph(
+        [
+            reader(PLATE),
+            frame_hold(Some(5.0)),
+            time_offset(Some(10.0)),
+        ],
+        &[(2, "source".into(), 1), (3, "source".into(), 2)],
+    );
+    assert_eq!(key_at(&network, 3, 20.0), key_at(&network, 1, 5.0));
+}
+
+#[test]
+fn an_offset_upstream_of_a_hold_moves_the_held_frame() {
+    // The FrameHold asks the TimeOffset for 5, which asks the Reader for 5 less 10.
+    let network = graph(
+        [
+            reader(PLATE),
+            time_offset(Some(10.0)),
+            frame_hold(Some(5.0)),
+        ],
+        &[(2, "source".into(), 1), (3, "source".into(), 2)],
+    );
+    assert_eq!(key_at(&network, 3, 20.0), key_at(&network, 1, -5.0));
+}
+
 #[test]
 fn a_deep_chain_keys_without_recursion() {
     let nodes = std::iter::once(reader("a.exr"))

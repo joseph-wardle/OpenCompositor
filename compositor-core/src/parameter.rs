@@ -27,8 +27,8 @@ pub struct Parameter {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ParameterKind {
     Float(FloatParameter),
-    /// A whole frame number, within [`FRAME_LIMIT`] of 0. Without a default, an unset value is
-    /// the node's to decide from what it reads, as a Reader's First and Last follow its scan.
+    /// A whole frame number, within [`FRAME_LIMIT`] of 0. Without a default, what an unset value
+    /// means is the node's, as each parameter says.
     Frame {
         default: Option<f64>,
     },

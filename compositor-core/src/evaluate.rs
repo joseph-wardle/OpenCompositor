@@ -319,7 +319,7 @@ fn node_key(
 /// Whether a node of the kind only changes which frame its source shows: it has no recipe, and
 /// its key is its source's at the frame it asks, or without a source the empty image's.
 fn is_time_node(kind: &NodeKind) -> bool {
-    matches!(kind, NodeKind::TimeOffset)
+    matches!(kind, NodeKind::TimeOffset | NodeKind::FrameHold)
 }
 
 /// A node's recipe at a frame, from the keys of its inputs at the frame it asks of them.
@@ -719,7 +719,7 @@ impl Evaluator {
             Recipe::Reader { .. } => read_file(key, stop),
             Recipe::Operation { kind, values, .. } => match kind {
                 NodeKind::Reader => unreachable!("a Reader's recipe is its file"),
-                NodeKind::TimeOffset => {
+                NodeKind::TimeOffset | NodeKind::FrameHold => {
                     unreachable!("a time node's key is its source's: it has no recipe")
                 }
                 NodeKind::Exposure => Ok(Some(pointwise::compute(

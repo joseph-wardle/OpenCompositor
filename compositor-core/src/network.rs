@@ -9,7 +9,7 @@ use imbl::OrdMap;
 use imbl::ordmap::DiffItem;
 use open_ng::Point;
 
-use crate::nodes::{Expects, Makes, NodeInput, NodeKind, time_offset};
+use crate::nodes::{Expects, Makes, NodeInput, NodeKind, frame_hold, time_offset};
 use crate::parameter::{
     Parameter, ParameterKind, Samples, Value, ValueError, describe, resolve, validate,
 };
@@ -252,6 +252,8 @@ impl Node {
 pub(crate) enum FrameMap {
     /// The frame asked plus this many frames.
     Shift(f64),
+    /// This frame, whatever the frame asked.
+    Hold(f64),
 }
 
 impl FrameMap {
@@ -263,20 +265,28 @@ impl FrameMap {
     pub(crate) fn frame(self, asked: f64) -> f64 {
         match self {
             FrameMap::Shift(shift) => asked + shift,
+            FrameMap::Hold(frame) => frame,
         }
     }
 
-    /// This map followed by `upstream`, the map of a node it asks.
+    /// This map followed by `upstream`, the map of a node it asks. A hold upstream replaces
+    /// whatever is downstream of it; a shift upstream of a hold moves the frame held.
     pub(crate) fn then(self, upstream: FrameMap) -> FrameMap {
         match (self, upstream) {
             (FrameMap::Shift(shift), FrameMap::Shift(further)) => FrameMap::Shift(shift + further),
+            (FrameMap::Hold(frame), FrameMap::Shift(shift)) => FrameMap::Hold(frame + shift),
+            (FrameMap::Shift(_) | FrameMap::Hold(_), FrameMap::Hold(frame)) => {
+                FrameMap::Hold(frame)
+            }
         }
     }
 
-    /// Bits equal for equal maps, by which a walk visits each once.
-    fn bits(self) -> u64 {
+    /// Equal for equal maps, by which a walk visits each once: whether it holds, and the bits of
+    /// its number.
+    fn bits(self) -> (bool, u64) {
         match self {
-            FrameMap::Shift(shift) => shift.to_bits(),
+            FrameMap::Shift(shift) => (false, shift.to_bits()),
+            FrameMap::Hold(frame) => (true, frame.to_bits()),
         }
     }
 }
@@ -291,6 +301,7 @@ pub(crate) fn frame_map(node: &Node, frame: f64) -> FrameMap {
         | NodeKind::Merge
         | NodeKind::Blur => FrameMap::SAME,
         NodeKind::TimeOffset => time_offset::frame_map(&resolve(node, frame)),
+        NodeKind::FrameHold => frame_hold::frame_map(&resolve(node, frame)),
     }
 }
 

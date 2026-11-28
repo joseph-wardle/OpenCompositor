@@ -1,5 +1,5 @@
 use super::*;
-use crate::evaluate::tests::{PLATE, graph, merge, reader, time_offset};
+use crate::evaluate::tests::{PLATE, frame_hold, graph, merge, reader, time_offset};
 use crate::fixtures::directory;
 use crate::parameter::Value;
 
@@ -165,4 +165,29 @@ fn the_input_range_moves_by_the_offset() {
     let range = |id| input_range(&network, &Files::default(), NodeId(id), 1.0);
     assert_eq!(range(1), Some((1.0, 4.0)));
     assert_eq!(range(2), Some((11.0, 14.0)));
+}
+
+#[test]
+fn a_held_branch_gives_no_input_range() {
+    let mut plate = reader(PLATE);
+    plate.set_value("first", Value::Float(1.0)).unwrap();
+    plate.set_value("last", Value::Float(4.0)).unwrap();
+    let mut other = reader("/shots/other.####.exr");
+    other.set_value("first", Value::Float(1.0)).unwrap();
+    other.set_value("last", Value::Float(8.0)).unwrap();
+    let network = graph(
+        [plate, frame_hold(Some(2.0)), other, merge(None)],
+        &[
+            (2, "source".into(), 1),
+            (4, "background".into(), 2),
+            (4, ("layer", 1).into(), 3),
+        ],
+    );
+    let range = |id| input_range(&network, &Files::default(), NodeId(id), 1.0);
+    assert_eq!(range(2), None);
+    assert_eq!(
+        range(4),
+        Some((1.0, 8.0)),
+        "the other branch still spans its frames"
+    );
 }

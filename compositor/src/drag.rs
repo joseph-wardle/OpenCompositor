@@ -167,8 +167,10 @@ impl fmt::Display for Drag {
 /// node computes nothing, its key being its source's at another frame, so its keys are tested
 /// instead.
 fn draggable_kinds() -> impl Iterator<Item = &'static NodeKind> {
-    (node_kinds().iter())
-        .filter(|kind| !kind.node_type().inputs.is_empty() && !matches!(kind, NodeKind::TimeOffset))
+    (node_kinds().iter()).filter(|kind| {
+        !kind.node_type().inputs.is_empty()
+            && !matches!(kind, NodeKind::TimeOffset | NodeKind::FrameHold)
+    })
 }
 
 fn floats(kind: &NodeKind) -> impl Iterator<Item = &'static Parameter> {
