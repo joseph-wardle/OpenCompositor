@@ -46,6 +46,12 @@ impl ParameterKind {
             ParameterKind::File => None,
         }
     }
+
+    /// Whether a value can vary with time. Only a number can: a Reader scans its range once, and
+    /// an animated frame on a time node would be a retime, which this version does not do.
+    pub fn takes_keys(&self) -> bool {
+        matches!(self, ParameterKind::Float(_))
+    }
 }
 
 /// A real number, as OpenFX's doubles are. Values are always finite.

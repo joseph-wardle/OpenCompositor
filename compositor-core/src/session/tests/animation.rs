@@ -293,6 +293,39 @@ fn a_reader_takes_no_samples_and_every_sample_is_checked_as_a_value_is() {
     }
 }
 
+const FRAMES: &str = r#"#usda 1.0
+(
+    defaultPrim = "Comp"
+)
+
+def OcComp "Comp"
+{
+    def OcTimeOffset "Offset"
+    {
+        double inputs:offset.timeSamples = { 1: 0, 11: 10 }
+    }
+
+    def OcFrameHold "Hold"
+    {
+    }
+}
+"#;
+
+#[test]
+fn authored_keys_on_a_frame_parameter_are_refused() {
+    let mut session = Session::from_usda(FRAMES);
+    let offset = session.network().node(named(&session, "Offset")).unwrap();
+    assert_eq!(
+        offset.problem(),
+        Some("Offset is animated, which this version cannot evaluate for a TimeOffset")
+    );
+    let hold = named(&session, "Hold");
+    assert_eq!(
+        session.toggle_key(hold, "frame").unwrap_err(),
+        refused(hold, "frame", ValueError::NoKeys)
+    );
+}
+
 #[test]
 fn a_sample_authored_on_the_stage_reaches_the_network() {
     let mut session = shot("notices");
