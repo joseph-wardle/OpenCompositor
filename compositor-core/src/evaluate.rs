@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use crate::files::{Files, reading, unanchored};
 use crate::image::{Image, Oversize, Plane, Window};
 use crate::kernels::cpu::Level;
-use crate::network::{Network, Node, NodeId};
+use crate::network::{Network, Node, NodeId, frame_map};
 use crate::nodes::{NodeKind, blur, exposure, merge, pointwise, premult, unpremult};
 use crate::parameter::{Resolved, resolve};
 use crate::read::{ReadError, read_image_until};
@@ -111,6 +111,12 @@ enum Recipe {
 }
 
 impl Recipe {
+    /// The empty image's, a Reader's without a file.
+    const EMPTY: Recipe = Recipe::Reader {
+        path: None,
+        reload: 0,
+    };
+
     /// The keys of the connected inputs, in declaration order and then slot order.
     fn inputs(&self) -> impl Iterator<Item = &ResultKey> {
         let inputs: &[Option<ResultKey>] = match self {
@@ -218,66 +224,107 @@ impl Recipe {
 /// frames has equal keys at both and its image is computed once: a still, or a sequence holding
 /// its last frame. Building one never reads the filesystem, only what scans found.
 ///
-/// Each upstream node is visited once, however many nodes take its image, and without recursion,
-/// however deep the chain.
+/// Each upstream node is visited once for each frame it is asked for, however many nodes take its
+/// image, and without recursion, however deep the chain.
 pub fn result_key(network: &Network, files: &Files, node: NodeId, frame: f64) -> Option<ResultKey> {
     network.node(node)?;
-    keys(network, files, frame, [node]).remove(&node)
+    keys(network, files, frame, [node]).remove(&asked(node, frame))
 }
 
-/// The key of every node in the network at a frame, each upstream node visited once.
+/// The key of every node with a recipe in the network at a frame, and of each upstream one at
+/// every other frame a node asks of it, each built once. A time node's key is another's, so it
+/// is left out: a failure there is its source's.
 pub(crate) fn result_keys(
     network: &Network,
     files: &Files,
     frame: f64,
-) -> BTreeMap<NodeId, ResultKey> {
-    keys(network, files, frame, network.nodes().map(|(id, _)| id))
+) -> Vec<(NodeId, ResultKey)> {
+    let nodes = network.nodes().map(|(id, _)| id);
+    (keys(network, files, frame, nodes).into_iter())
+        .map(|((id, _), key)| (id, key))
+        .filter(|(id, _)| !is_time_node(&network.node(*id).expect("keys are of nodes").kind))
+        .collect()
 }
 
-/// The keys of existing nodes and of everything upstream of them. A refused node takes nothing
-/// from its inputs, so a cycle, whose nodes are refused, is never followed.
+/// A node asked for a frame, as the frame's bits: frames' zeros are positive, so equal frames are
+/// equal bits.
+type Asked = (NodeId, u64);
+
+fn asked(node: NodeId, frame: f64) -> Asked {
+    (node, frame.to_bits())
+}
+
+/// The keys of existing nodes at the frame and of everything upstream of them at the frames they
+/// are asked for. A refused node takes nothing from its inputs, so a cycle, whose nodes are
+/// refused, is never followed.
 fn keys(
     network: &Network,
     files: &Files,
     frame: f64,
     nodes: impl IntoIterator<Item = NodeId>,
-) -> BTreeMap<NodeId, ResultKey> {
-    let mut built: BTreeMap<NodeId, ResultKey> = BTreeMap::new();
+) -> BTreeMap<Asked, ResultKey> {
+    let mut built: BTreeMap<Asked, ResultKey> = BTreeMap::new();
     let mut entered = BTreeSet::new();
     // A node is entered when it first reaches the top, pushing its inputs above it, and built
     // when it reaches the top again, after all of them.
-    let mut pending: Vec<NodeId> = nodes.into_iter().collect();
-    while let Some(&id) = pending.last() {
+    let mut pending: Vec<(NodeId, f64)> = nodes.into_iter().map(|id| (id, frame)).collect();
+    while let Some(&(id, frame)) = pending.last() {
         let current = network.node(id).expect("inputs name existing nodes");
-        if entered.insert(id) && current.problem().is_none() {
+        if entered.insert(asked(id, frame)) && current.problem().is_none() {
+            let inputs_frame = frame_map(current, frame).frame(frame);
             let sources = current.inputs().map(|(_, source)| source);
-            pending.extend(sources.filter(|source| !entered.contains(source)));
+            pending.extend(
+                sources
+                    .filter(|&source| !entered.contains(&asked(source, inputs_frame)))
+                    .map(|source| (source, inputs_frame)),
+            );
             continue;
         }
         pending.pop();
-        if !built.contains_key(&id) {
-            let key = ResultKey::new(recipe(current, files, frame, &built));
-            built.insert(id, key);
+        if !built.contains_key(&asked(id, frame)) {
+            let key = node_key(current, files, frame, &built);
+            built.insert(asked(id, frame), key);
         }
     }
     built
 }
 
-/// A node's recipe at a frame, from the keys of its inputs at that frame.
-fn recipe(node: &Node, files: &Files, frame: f64, built: &BTreeMap<NodeId, ResultKey>) -> Recipe {
+/// A node's key at a frame, from the keys of its inputs at the frame it asks of them.
+fn node_key(
+    node: &Node,
+    files: &Files,
+    frame: f64,
+    built: &BTreeMap<Asked, ResultKey>,
+) -> ResultKey {
+    let inputs_frame = frame_map(node, frame).frame(frame);
     let key_of = |source: NodeId| -> ResultKey {
         built
-            .get(&source)
+            .get(&asked(source, inputs_frame))
             .expect("a node takes its inputs' keys only where the network has no cycle")
             .clone()
     };
     // A refused node gives the empty image, as a Reader without a file does.
     if node.problem().is_some() {
-        return Recipe::Reader {
-            path: None,
-            reload: 0,
-        };
+        return ResultKey::new(Recipe::EMPTY);
     }
+    if is_time_node(&node.kind) {
+        return (node.inputs().next()).map_or_else(
+            || ResultKey::new(Recipe::EMPTY),
+            |(_, source)| key_of(source),
+        );
+    }
+    ResultKey::new(recipe(node, files, frame, key_of))
+}
+
+/// Whether a node of the kind only changes which frame its source shows: it has no recipe, and
+/// its key is its source's at the frame it asks, or without a source the empty image's.
+fn is_time_node(kind: &NodeKind) -> bool {
+    matches!(kind, NodeKind::TimeOffset | NodeKind::FrameHold)
+}
+
+/// A node's recipe at a frame, from the keys of its inputs at the frame it asks of them.
+fn recipe(node: &Node, files: &Files, frame: f64, key_of: impl Fn(NodeId) -> ResultKey) -> Recipe {
+    assert!(!is_time_node(&node.kind), "a time node has no recipe");
     let resolved = resolve(node, frame);
     if node.kind == NodeKind::Reader {
         let path = reading(&resolved, files, frame).map(|reading| reading.file().clone());
@@ -294,7 +341,7 @@ fn recipe(node: &Node, files: &Files, frame: f64, built: &BTreeMap<NodeId, Resul
                     .map(|(_, source)| Some(key_of(source))),
             );
         } else {
-            inputs.push(node.input(input.first_slot()).map(key_of));
+            inputs.push(node.input(input.first_slot()).map(&key_of));
         }
     }
     Recipe::Operation {
@@ -672,6 +719,9 @@ impl Evaluator {
             Recipe::Reader { .. } => read_file(key, stop),
             Recipe::Operation { kind, values, .. } => match kind {
                 NodeKind::Reader => unreachable!("a Reader's recipe is its file"),
+                NodeKind::TimeOffset | NodeKind::FrameHold => {
+                    unreachable!("a time node's key is its source's: it has no recipe")
+                }
                 NodeKind::Exposure => Ok(Some(pointwise::compute(
                     &self.pool,
                     source(),

@@ -1988,7 +1988,7 @@ impl App {
         }
         let (files, frame) = (self.session.files(), self.session.frame());
         let name = |id| network.node(id).expect("upstream nodes exist").name();
-        for (id, what) in missing(network, viewed, frame) {
+        for (id, what) in missing(network, viewed) {
             let (label, lack) = match what {
                 Missing::Input(input) => (input.label, "is not connected"),
                 Missing::File(parameter) => (parameter.label, "is not set"),
@@ -2031,11 +2031,15 @@ impl App {
             let Some(read) = reading.held() else {
                 continue;
             };
-            details.push(if id == viewed {
+            let detail = if id == viewed {
                 format!("holds frame {read}")
             } else {
                 format!("{} holds frame {read}", name(id))
-            });
+            };
+            // A Reader asked for two frames past one end holds the same frame at both.
+            if !details.contains(&detail) {
+                details.push(detail);
+            }
         }
         if details.is_empty() {
             details.push("empty".to_owned());

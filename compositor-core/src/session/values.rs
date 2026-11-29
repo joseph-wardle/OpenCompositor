@@ -7,7 +7,7 @@ use openusd::sdf;
 
 use super::{Changes, EditError, EditInProgress, Session};
 use crate::author::{NumberType, ValueChange, ValueEdit};
-use crate::compile::{Animation, animation, takes_keys};
+use crate::compile::{Animation, animation};
 use crate::network::NodeId;
 use crate::parameter::{ParameterKind, Value, ValueError, describe, resolve};
 
@@ -122,7 +122,7 @@ impl Session {
     pub fn key_state(&self, node: NodeId, parameter: &str) -> Result<KeyState, ValueError> {
         let shown = (self.network().node(node)).ok_or(ValueError::UnknownParameter)?;
         let described = describe(shown.kind.node_type().parameters, parameter)?;
-        if !takes_keys(&shown.kind, described) {
+        if !described.kind.takes_keys() {
             return Err(ValueError::NoKeys);
         }
         let attribute = self.parameter_attribute(node, described.name);
@@ -193,7 +193,7 @@ impl Session {
             (Animation::Clips | Animation::Spline, _) => {
                 return Err(invalid(ValueError::Animated));
             }
-            (Animation::Samples, _) if !takes_keys(&node.kind, described) => {
+            (Animation::Samples, _) if !described.kind.takes_keys() => {
                 return Err(invalid(ValueError::Animated));
             }
             (_, None) => ValueChange::Clear,

@@ -333,7 +333,7 @@ def OcComp "Comp"
     ] {
         assert_eq!(failed(name).as_deref(), Some(expected), "{name}");
         let id = named(&session, name);
-        let missing = crate::network::missing(session.network(), id, 1.0);
+        let missing = crate::network::missing(session.network(), id);
         assert!(
             (missing.iter()).any(|(at, _)| *at == id),
             "{name} reports its problem"
@@ -481,7 +481,7 @@ def OcComp "Comp"
     let b = named(&session, "B");
     assert_eq!(session.network().node(a).unwrap().input("source"), Some(b));
     let downstream = named(&session, "Downstream");
-    let missing = crate::network::missing(session.network(), downstream, 1.0);
+    let missing = crate::network::missing(session.network(), downstream);
     assert_eq!(missing.len(), 1);
     assert_eq!(missing[0].0, a);
     super::assert_presented(&session);

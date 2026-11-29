@@ -9,7 +9,7 @@ use imbl::OrdMap;
 use imbl::ordmap::DiffItem;
 use open_ng::Point;
 
-use crate::nodes::{Expects, Makes, NodeInput, NodeKind};
+use crate::nodes::{Expects, Makes, NodeInput, NodeKind, frame_hold, time_offset};
 use crate::parameter::{
     Parameter, ParameterKind, Samples, Value, ValueError, describe, resolve, validate,
 };
@@ -244,6 +244,75 @@ impl Node {
     }
 }
 
+/// How a node maps the frame it is asked for to the frame it asks of its inputs, or a walk the
+/// frame asked of its first node to the frame a node it reaches is asked for. Shifts and held
+/// frames are whole frames with positive zeros, so composing maps is exact and equal maps are
+/// equal bits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FrameMap {
+    /// The frame asked plus this many frames.
+    Shift(f64),
+    /// This frame, whatever the frame asked.
+    Hold(f64),
+}
+
+impl FrameMap {
+    /// Every input asked at the node's own frame.
+    pub(crate) const SAME: FrameMap = FrameMap::Shift(0.0);
+
+    /// The frame asked of the inputs when the node is asked for `asked`. Adding zero turns -0
+    /// into 0, as resolving a value does.
+    pub(crate) fn frame(self, asked: f64) -> f64 {
+        match self {
+            FrameMap::Shift(shift) => asked + shift,
+            FrameMap::Hold(frame) => frame,
+        }
+    }
+
+    /// This map followed by `upstream`, the map of a node it asks. A hold upstream replaces
+    /// whatever is downstream of it; a shift upstream of a hold moves the frame held.
+    pub(crate) fn then(self, upstream: FrameMap) -> FrameMap {
+        match (self, upstream) {
+            (FrameMap::Shift(shift), FrameMap::Shift(further)) => FrameMap::Shift(shift + further),
+            (FrameMap::Hold(frame), FrameMap::Shift(shift)) => FrameMap::Hold(frame + shift),
+            (FrameMap::Shift(_) | FrameMap::Hold(_), FrameMap::Hold(frame)) => {
+                FrameMap::Hold(frame)
+            }
+        }
+    }
+
+    /// Equal for equal maps, by which a walk visits each once: whether it holds, and the bits of
+    /// its number.
+    fn bits(self) -> (bool, u64) {
+        match self {
+            FrameMap::Shift(shift) => (false, shift.to_bits()),
+            FrameMap::Hold(frame) => (true, frame.to_bits()),
+        }
+    }
+}
+
+/// The frame map of a node asked for a frame, as its values there set it.
+pub(crate) fn frame_map(node: &Node, frame: f64) -> FrameMap {
+    match node.kind {
+        NodeKind::Reader
+        | NodeKind::Exposure
+        | NodeKind::Premult
+        | NodeKind::Unpremult
+        | NodeKind::Merge
+        | NodeKind::Blur => FrameMap::SAME,
+        NodeKind::TimeOffset => time_offset::frame_map(&resolve(node, frame)),
+        NodeKind::FrameHold => frame_hold::frame_map(&resolve(node, frame)),
+    }
+}
+
+/// A node a walk reaches, with the map from the frame asked of the walk's first node to the frame
+/// the node is asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Visit {
+    pub(crate) node: NodeId,
+    pub(crate) map: FrameMap,
+}
+
 /// Something a node needs to make its image and lacks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Missing {
@@ -255,14 +324,15 @@ pub enum Missing {
     Refused(Arc<str>),
 }
 
-/// Everything missing on the node and upstream of it at a frame: the node's own first, its files
-/// before its inputs, each in declaration order, and each upstream node once, without recursion.
-/// A refused node reports that alone. Empty if the network has no such node.
+/// Everything missing on the node and upstream of it: the node's own first, its files before its
+/// inputs, each in declaration order, and each upstream node once, without recursion, however
+/// many frames it is asked for. A refused node reports that alone. Empty if the network has no
+/// such node.
 ///
 /// What is missing gives the empty image, so this, not the image, says what is incomplete. An
 /// input a node makes do without, such as a Merge's slots, is never missing. A sequence's missing
 /// frame is no such gap: reading it fails, as [`Reading::missing`](crate::Reading::missing) says.
-pub fn missing(network: &Network, node: NodeId, frame: f64) -> Vec<(NodeId, Missing)> {
+pub fn missing(network: &Network, node: NodeId) -> Vec<(NodeId, Missing)> {
     let mut missing = Vec::new();
     for id in network.upstream(node) {
         let current = network.node(id).expect("upstream nodes exist");
@@ -270,10 +340,10 @@ pub fn missing(network: &Network, node: NodeId, frame: f64) -> Vec<(NodeId, Miss
             missing.push((id, Missing::Refused(problem.clone())));
             continue;
         }
-        let resolved = resolve(current, frame);
         for parameter in current.kind.node_type().parameters {
+            // A file takes no keys and has no default, so it is authored at every frame or none.
             if matches!(parameter.kind, ParameterKind::File)
-                && resolved.get(parameter.name).is_none()
+                && current.authored_value(parameter.name).is_none()
             {
                 missing.push((id, Missing::File(parameter)));
             }
@@ -551,6 +621,39 @@ impl Network {
             }
             // Reversed, so that the first input's chain is visited first.
             let sources: Vec<NodeId> = current.inputs().map(|(_, source)| source).collect();
+            pending.extend(sources.into_iter().rev());
+        }
+        upstream
+    }
+
+    /// The node and every node upstream of it that it takes an image from, each with the map from
+    /// the frames asked of the node to those it is asked for, when the node is asked for `frame`,
+    /// in [`upstream`](Network::upstream)'s order: once for each map it is reached by. Empty if the
+    /// network has no such node.
+    pub(crate) fn upstream_maps(&self, node: NodeId, frame: f64) -> Vec<Visit> {
+        let mut upstream = Vec::new();
+        // By the whole map, not the frame it gives, so that a node held at one frame and shifted
+        // to it are both visited.
+        let mut visited = BTreeSet::new();
+        let mut pending = vec![Visit {
+            node,
+            map: FrameMap::SAME,
+        }];
+        while let Some(visit) = pending.pop() {
+            let Some(current) =
+                (self.node(visit.node)).filter(|_| visited.insert((visit.node, visit.map.bits())))
+            else {
+                continue;
+            };
+            upstream.push(visit);
+            if current.problem.is_some() {
+                continue;
+            }
+            let map = (visit.map).then(frame_map(current, visit.map.frame(frame)));
+            // Reversed, so that the first input's chain is visited first.
+            let sources: Vec<Visit> = (current.inputs())
+                .map(|(_, source)| Visit { node: source, map })
+                .collect();
             pending.extend(sources.into_iter().rev());
         }
         upstream

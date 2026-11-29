@@ -2,9 +2,9 @@
 //! mouse events, one pixel each refresh of the viewer's screen, on Reader → a node of TYPE, the
 //! Reader of IMAGE feeding each of the node's inputs. PARAMETER is a Float parameter of the type,
 //! by default its first. A type with no Float parameter gets Reader → Exposure → the node instead,
-//! dragging the Exposure's Stops. Without TYPE it runs every type that takes an image, each in a
-//! child process of its own, and fails if any failed. `keyed` gives the dragged parameter keys
-//! first, so that the drag sets a key at the frame.
+//! dragging the Exposure's Stops. Without TYPE it runs every type that computes an image from
+//! one, each in a child process of its own, and fails if any failed. `keyed` gives the dragged
+//! parameter keys first, so that the drag sets a key at the frame.
 //!
 //! The worker evaluates the latest request and discards the rest, so an edit's latency ends at
 //! the first viewer frame that samples a result from its request or a later one: a superseded
@@ -84,15 +84,15 @@ enum Dragged {
 }
 
 impl Drag {
-    /// The drag named on the command line: a type that takes an image, by its name, and one of
-    /// its Float parameters, by default its first. Refused with the choices.
+    /// The drag named on the command line: a type that computes an image from one, by its name,
+    /// and one of its Float parameters, by default its first. Refused with the choices.
     pub fn parse(type_name: &str, parameter: Option<&str>) -> Result<Drag, String> {
         let Some(kind) = (draggable_kinds()).find(|kind| kind.node_type().name == type_name) else {
             let names: Vec<&str> = draggable_kinds()
                 .map(|kind| kind.node_type().name)
                 .collect();
             return Err(format!(
-                "no type {type_name:?} takes an image; the types: {}",
+                "no type {type_name:?} computes an image from one; the types: {}",
                 names.join(", ")
             ));
         };
@@ -163,9 +163,14 @@ impl fmt::Display for Drag {
     }
 }
 
-/// The kinds a drag can be on, in menu order: every one that takes an image.
+/// The kinds a drag can be on, in menu order: every one that computes an image from one. A time
+/// node computes nothing, its key being its source's at another frame, so its keys are tested
+/// instead.
 fn draggable_kinds() -> impl Iterator<Item = &'static NodeKind> {
-    (node_kinds().iter()).filter(|kind| !kind.node_type().inputs.is_empty())
+    (node_kinds().iter()).filter(|kind| {
+        !kind.node_type().inputs.is_empty()
+            && !matches!(kind, NodeKind::TimeOffset | NodeKind::FrameHold)
+    })
 }
 
 fn floats(kind: &NodeKind) -> impl Iterator<Item = &'static Parameter> {

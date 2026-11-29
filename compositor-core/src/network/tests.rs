@@ -125,7 +125,7 @@ fn what_is_missing_is_found_up_the_chain() {
         .assign_inputs(&[connect(3, 2), connect(1, 0)])
         .unwrap();
     let names = |network: &Network, id: u64| -> Vec<(u64, &str)> {
-        (missing(network, NodeId(id), 1.0).into_iter())
+        (missing(network, NodeId(id)).into_iter())
             .map(|(node, missing)| match missing {
                 Missing::Input(input) => (node.0, input.name),
                 Missing::File(parameter) => (node.0, parameter.name),
@@ -171,6 +171,66 @@ fn mismatches(network: &Network, id: u64) -> Vec<(u64, String, Expects)> {
     (alpha_mismatches(network, NodeId(id)).into_iter())
         .map(|(node, slot, expects)| (node.0, slot.to_string(), expects))
         .collect()
+}
+
+/// [`network_of_kinds`], with the TimeOffset of this ID set to 10.
+fn with_an_offset(
+    kinds: &[NodeKind],
+    wires: &[(u64, InputSlot<'static>, u64)],
+    id: u64,
+) -> Network {
+    let mut network = network_of_kinds(kinds, wires);
+    let offset = network.nodes.get_mut(&NodeId(id)).unwrap();
+    Arc::make_mut(offset)
+        .set_value("offset", Value::Float(10.0))
+        .unwrap();
+    network
+}
+
+#[test]
+fn missing_reports_a_node_reached_at_two_frames_once() {
+    use NodeKind::{Exposure, Merge, TimeOffset};
+    // The Exposure, which has no source, is asked for its frame and the frame 10 before.
+    let network = with_an_offset(
+        &[Exposure, TimeOffset, Merge],
+        &[
+            (2, "source".into(), 1),
+            (3, "background".into(), 1),
+            (3, ("layer", 1).into(), 2),
+        ],
+        2,
+    );
+    let source = &Exposure.node_type().inputs[0];
+    assert_eq!(
+        missing(&network, NodeId(3)),
+        [(NodeId(1), Missing::Input(source))]
+    );
+}
+
+#[test]
+fn an_unconnected_time_offset_is_missing_its_source() {
+    let network = with_an_offset(&[NodeKind::TimeOffset], &[], 1);
+    let source = &NodeKind::TimeOffset.node_type().inputs[0];
+    assert_eq!(
+        missing(&network, NodeId(1)),
+        [(NodeId(1), Missing::Input(source))]
+    );
+}
+
+#[test]
+fn a_time_offset_passes_its_sources_alpha_state_on() {
+    use NodeKind::{Blur, TimeOffset, Unpremult};
+    let source = InputSlot::from("source");
+    let network = with_an_offset(
+        &[Unpremult, TimeOffset, Blur],
+        &[(1, source, 0), (2, source, 1), (3, source, 2)],
+        2,
+    );
+    assert_eq!(mismatches(&network, 2), []);
+    assert_eq!(
+        mismatches(&network, 3),
+        [(3, "source".into(), Expects::Premultiplied)]
+    );
 }
 
 #[test]
@@ -339,15 +399,15 @@ fn an_input_has_only_the_slots_its_kind_declares() {
 #[test]
 fn a_merge_is_never_missing_an_input_but_reports_what_is_missing_through_its_slots() {
     let network = network_with_merge();
-    assert!(missing(&network, NodeId(2), 1.0).is_empty());
+    assert!(missing(&network, NodeId(2)).is_empty());
     let network = network.assign_inputs(&[layer(2, 2, 0)]).unwrap();
-    assert!(missing(&network, NodeId(2), 1.0).is_empty());
+    assert!(missing(&network, NodeId(2)).is_empty());
 
     let mut unset = network.clone();
     let reader = unset.nodes.get_mut(&NodeId(0)).unwrap();
     Arc::make_mut(reader).reset("file").unwrap();
     assert_eq!(
-        missing(&unset, NodeId(2), 1.0),
+        missing(&unset, NodeId(2)),
         [(
             NodeId(0),
             Missing::File(&NodeKind::Reader.node_type().parameters[0])

@@ -27,8 +27,8 @@ pub struct Parameter {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ParameterKind {
     Float(FloatParameter),
-    /// A whole frame number, within [`FRAME_LIMIT`] of 0. Without a default, an unset value is
-    /// the node's to decide from what it reads, as a Reader's First and Last follow its scan.
+    /// A whole frame number, within [`FRAME_LIMIT`] of 0. Without a default, what an unset value
+    /// means is the node's, as each parameter says.
     Frame {
         default: Option<f64>,
     },
@@ -45,6 +45,12 @@ impl ParameterKind {
             ParameterKind::Frame { default } => default.map(Value::Float),
             ParameterKind::File => None,
         }
+    }
+
+    /// Whether a value can vary with time. Only a number can: a Reader scans its range once, and
+    /// an animated frame on a time node would be a retime, which this version does not do.
+    pub fn takes_keys(&self) -> bool {
+        matches!(self, ParameterKind::Float(_))
     }
 }
 

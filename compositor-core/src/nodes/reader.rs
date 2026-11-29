@@ -23,8 +23,9 @@ pub(super) const NODE_TYPE: NodeType = NodeType {
             label: "File",
             kind: ParameterKind::File,
         },
-        // Unset until the artist sets them, rather than filled in by the scan: a scan finishes on
-        // its own thread, and an edit arriving then would land outside undo's order.
+        // Unset, each follows the sequence's scan. They stay unset until the artist sets them,
+        // rather than filled in by the scan: a scan finishes on its own thread, and an edit
+        // arriving then would land outside undo's order.
         Parameter {
             name: "first",
             label: "First",

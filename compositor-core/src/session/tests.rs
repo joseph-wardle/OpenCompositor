@@ -681,6 +681,39 @@ fn a_node_shows_a_failure_while_its_current_key_failed() {
     assert_eq!(failing(&session), [exposure]);
 }
 
+#[test]
+fn a_failure_at_a_shifted_frame_marks_the_node_and_not_the_time_offset() {
+    let mut session = Session::new();
+    let reader = create(&mut session, "/shots/plate.####.exr", ORIGIN);
+    let changes = session.create_node("time_offset", ORIGIN, None).unwrap();
+    let offset = *changes.nodes.first().expect("one node created");
+    session.connect(offset, "source", reader).unwrap();
+    session
+        .set_value(offset, "offset", Value::Float(10.0))
+        .unwrap();
+    session.set_frame(20.0).unwrap();
+    let at = |frame| result_key(session.network(), session.files(), reader, frame).unwrap();
+    let (earlier, current) = (at(10.0), at(20.0));
+
+    // Viewed through the TimeOffset, the Reader's key at 10 is current, and fails at the Reader.
+    assert!(session.record_failure(&earlier));
+    assert_eq!(
+        session.failures.nodes.iter().copied().collect::<Vec<_>>(),
+        [reader]
+    );
+
+    // Without the TimeOffset, it is no current key: nothing is recorded.
+    session.delete_nodes(&[offset]).unwrap();
+    assert!(session.failures.nodes.is_empty());
+    session.record_failure(&earlier);
+    assert!(session.failures.nodes.is_empty());
+    session.record_failure(&current);
+    assert_eq!(
+        session.failures.nodes.iter().copied().collect::<Vec<_>>(),
+        [reader]
+    );
+}
+
 fn create_exposure(session: &mut Session, at: Point) -> NodeId {
     let changes = session.create_node("exposure", at, None).unwrap();
     *changes.nodes.first().expect("one node created")

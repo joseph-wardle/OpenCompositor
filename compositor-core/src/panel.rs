@@ -53,6 +53,9 @@ pub enum ValueState {
 
 impl Panel {
     /// The node's panel at a frame, or `None` if the network has no such node.
+    ///
+    /// Values are resolved at the session's frame, though a time node downstream asks the node
+    /// for another: an animated value shown is not then the one the viewed image used.
     pub(crate) fn of(session: &Session, node: NodeId, pinned: bool) -> Option<Panel> {
         let (files, frame) = (session.files(), session.frame());
         let shown = session.network().node(node)?;
