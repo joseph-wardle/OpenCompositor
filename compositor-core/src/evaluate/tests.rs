@@ -38,6 +38,14 @@ pub(crate) fn premult() -> Node {
     Node::new(NodeKind::Premult, "Premult", ORIGIN)
 }
 
+pub(crate) fn saturation(amount: Option<f64>) -> Node {
+    let mut node = Node::new(NodeKind::Saturation, "Saturation", ORIGIN);
+    if let Some(amount) = amount {
+        node.set_value("amount", Value::Float(amount)).unwrap();
+    }
+    node
+}
+
 pub(crate) fn unpremult() -> Node {
     Node::new(NodeKind::Unpremult, "Unpremult", ORIGIN)
 }
@@ -99,15 +107,17 @@ pub(crate) fn graph(
     network.assign_inputs(&assignments).unwrap()
 }
 
-/// A network of these nodes, with IDs from 1, each Exposure, Premult and Unpremult taking the
-/// image of the node before it.
+/// A network of these nodes, with IDs from 1, each Exposure, Saturation, Premult and Unpremult
+/// taking the image of the node before it.
 pub(crate) fn chain(nodes: impl IntoIterator<Item = Node>) -> Network {
     let mut network = Network::default();
     let mut previous = None;
     let mut assignments = Vec::new();
     for (id, node) in (1..).map(NodeId).zip(nodes) {
-        if let (NodeKind::Exposure | NodeKind::Premult | NodeKind::Unpremult, Some(source)) =
-            (&node.kind, previous)
+        if let (
+            NodeKind::Exposure | NodeKind::Saturation | NodeKind::Premult | NodeKind::Unpremult,
+            Some(source),
+        ) = (&node.kind, previous)
         {
             assignments.push(Assignment {
                 consumer: id,
@@ -802,6 +812,72 @@ fn premult_multiplies_colour_by_alpha_and_shares_alpha() {
 #[test]
 fn unpremult_divides_colour_by_alpha_and_shares_alpha() {
     assert_colour_by_alpha(unpremult(), opencompositor_kernels::unpremult);
+}
+
+/// Amount 1, and any Amount whose f32 is 1, maps nothing: every plane is the source's own.
+#[test]
+fn saturation_at_amount_1_is_its_source() {
+    let evaluator = Evaluator::new();
+    let source = image(4, 3, [1, 2, 3, 4].map(|seed| finite_plane(12, seed)));
+    for amount in [None, Some(1.0), Some(1.0 + 1e-12)] {
+        let key = key(&chain([reader("a.png"), saturation(amount)]), 2);
+        let output = evaluator
+            .compute_unstopped(&key, &[&source], &mut Vec::new())
+            .unwrap();
+        for channel in Channel::ALL {
+            assert!(
+                Plane::ptr_eq(output.plane(channel), source.plane(channel)),
+                "{amount:?}: {channel:?}"
+            );
+        }
+    }
+}
+
+/// Saturation through its key on the primaries and black: at Amount 0 each pixel's luminance,
+/// its primary's weight, in all three channels; at Amount 2, R, G and B each the kernel
+/// crate's own, so that each is read and written in place. A is the source's plane.
+#[test]
+fn saturation_gives_each_primary_its_weight_at_amount_0_and_shares_alpha() {
+    let evaluator = Evaluator::new();
+    let alpha: Plane = vec![1.0, 0.5, 0.25, 0.0].into();
+    let source = image(
+        4,
+        1,
+        [
+            vec![1.0, 0.0, 0.0, 0.0].into(),
+            vec![0.0, 1.0, 0.0, 0.0].into(),
+            vec![0.0, 0.0, 1.0, 0.0].into(),
+            alpha.clone(),
+        ],
+    );
+    let compute = |amount| {
+        let key = key(&chain([reader("a.png"), saturation(Some(amount))]), 2);
+        (evaluator.compute_unstopped(&key, &[&source], &mut Vec::new())).unwrap()
+    };
+
+    let grey = compute(0.0);
+    for channel in [Channel::R, Channel::G, Channel::B] {
+        assert_eq!(&grey.plane(channel)[..], [0.2126, 0.7152, 0.0722, 0.0]);
+    }
+    assert!(Plane::ptr_eq(grey.plane(Channel::A), &alpha));
+
+    let saturated = compute(2.0);
+    for pixel in 0..4 {
+        let colour = [Channel::R, Channel::G, Channel::B].map(|c| source.plane(c)[pixel]);
+        let expected = opencompositor_kernels::saturation(colour, 2.0);
+        for (channel, expected) in [Channel::R, Channel::G, Channel::B]
+            .into_iter()
+            .zip(expected)
+        {
+            let actual = saturated.plane(channel)[pixel];
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "{channel:?} at {pixel}"
+            );
+        }
+    }
+    assert!(Plane::ptr_eq(saturated.plane(Channel::A), &alpha));
 }
 
 #[test]

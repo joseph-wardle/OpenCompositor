@@ -8,6 +8,7 @@ pub(crate) mod merge;
 pub(crate) mod pointwise;
 pub(crate) mod premult;
 mod reader;
+pub(crate) mod saturation;
 pub(crate) mod time_offset;
 pub(crate) mod unpremult;
 
@@ -20,6 +21,7 @@ use crate::parameter::Parameter;
 pub enum NodeKind {
     Reader,
     Exposure,
+    Saturation,
     Premult,
     Unpremult,
     Merge,
@@ -34,6 +36,7 @@ impl NodeKind {
         match self {
             NodeKind::Reader => &reader::NODE_TYPE,
             NodeKind::Exposure => &exposure::NODE_TYPE,
+            NodeKind::Saturation => &saturation::NODE_TYPE,
             NodeKind::Premult => &premult::NODE_TYPE,
             NodeKind::Unpremult => &unpremult::NODE_TYPE,
             NodeKind::Merge => &merge::NODE_TYPE,
@@ -94,6 +97,7 @@ pub enum Makes {
 const NODE_KINDS: &[NodeKind] = &[
     NodeKind::Reader,
     NodeKind::Exposure,
+    NodeKind::Saturation,
     NodeKind::Premult,
     NodeKind::Unpremult,
     NodeKind::Merge,
