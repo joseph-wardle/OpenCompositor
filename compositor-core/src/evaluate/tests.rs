@@ -959,6 +959,43 @@ fn grade_takes_each_channel_through_its_line_and_shares_alpha() {
     ));
 }
 
+/// Gamma after the line: R and B, whose Gamma is not 1, through the kernel crate's
+/// `grade_gamma` with the power rounded once from `1 ÷ Gamma` in f64, G at Gamma 1 through its
+/// line alone, and A the source's plane.
+#[test]
+fn grade_with_gamma_takes_only_its_channels_through_the_power() {
+    let evaluator = Evaluator::new();
+    let source = image(4, 3, [1, 2, 3, 4].map(|seed| finite_plane(12, seed)));
+    let colours = [("gain", [2.0, 0.5, 1.0]), ("gamma", [2.2, 1.0, 0.01])];
+    let key = key(&chain([reader("a.png"), grade(&colours)]), 2);
+    let output = evaluator
+        .compute_unstopped(&key, &[&source], &mut Vec::new())
+        .unwrap();
+    let inf = f32::INFINITY;
+    let expected = |channel, v| match channel {
+        Channel::R => {
+            opencompositor_kernels::grade_gamma(v, 2.0, 0.0, 0.0, inf, (1.0 / 2.2) as f32)
+        }
+        Channel::G => opencompositor_kernels::grade_linear(v, 0.5, 0.0, 0.0, inf),
+        _ => opencompositor_kernels::grade_gamma(v, 1.0, 0.0, 0.0, inf, 100.0),
+    };
+    for channel in [Channel::R, Channel::G, Channel::B] {
+        for (pixel, (&v, &actual)) in
+            zip(&**source.plane(channel), &**output.plane(channel)).enumerate()
+        {
+            assert_eq!(
+                actual.to_bits(),
+                expected(channel, v).to_bits(),
+                "{channel:?} at {pixel}"
+            );
+        }
+    }
+    assert!(Plane::ptr_eq(
+        output.plane(Channel::A),
+        source.plane(Channel::A)
+    ));
+}
+
 /// Both clamps on the identity line: what falls below 0 is 0 and what rises above 1 is 1, the
 /// infinities among them, while a NaN stays NaN and `-0` comes out `+0`, the line's
 /// `-0 + 0`. With White Clamp alone, `-∞` stays.

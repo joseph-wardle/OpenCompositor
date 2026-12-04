@@ -28,6 +28,7 @@ pub mod unpremult;
 
 pub use blur::{BoxPass, BoxSum};
 pub use exposure::{Exposure, exposure};
+pub use grade::gamma::{GradeGamma, grade_gamma};
 pub use grade::{GradeLinear, grade_linear};
 pub use merge::{Merge, mix, over};
 pub use power::power;

@@ -253,13 +253,10 @@ fn saturation_on_the_gpu_is_the_cpu_result_on_exact_values() {
     }
 }
 
-/// Grade with lines of powers of two, whose product with a power of two is exact, so that a
-/// driver splitting the fused step rounds no differently: R holds the special values, NaN
-/// among them, which the clamps keep, G and B zeros and powers of two of either sign. Each
-/// set of lines goes through the default Black Clamp, both clamps and neither.
-#[test]
-fn grade_on_the_gpu_is_the_cpu_result_on_exact_values() {
-    let path = directory("grade").join("exact.exr");
+/// R holds the special values, NaN among them, which Grade's clamps keep, G and B zeros and
+/// powers of two of either sign, whose product with a line of powers of two is exact, so that a
+/// driver splitting the fused step rounds no differently.
+fn exact_exr(path: &Path) {
     let (width, height) = (37, 19);
     let exact = |seed: usize| -> Vec<f32> {
         (seed..seed + width * height)
@@ -280,12 +277,20 @@ fn grade_on_the_gpu_is_the_cpu_result_on_exact_values() {
         ("A", special_values(width * height, 3)),
     ];
     write_exr(
-        &path,
+        path,
         ((0, 0), (32, 16)),
         (-3, -2),
         (width, height),
         channels,
     );
+}
+
+/// Grade with lines of powers of two on exact values. Each set of lines goes through the default
+/// Black Clamp, both clamps and neither.
+#[test]
+fn grade_on_the_gpu_is_the_cpu_result_on_exact_values() {
+    let path = directory("grade").join("exact.exr");
+    exact_exr(&path);
     let mut devices = Devices::new();
     let lines = [("gain", [2.0, 0.5, 4.0]), ("offset", [0.25, -1.0, 0.0])];
     for colours in [&[][..], &lines[..]] {
@@ -296,6 +301,32 @@ fn grade_on_the_gpu_is_the_cpu_result_on_exact_values() {
             let key = key(&chain([reader(&path), node]), 2);
             let what = format!("Grade with {colours:?}, clamps {black} and {white}");
             devices.assert_agree(&key, 0, &what);
+        }
+    }
+}
+
+/// Grade with Gamma on the same exact values, through both passes: each device's power within
+/// 2⁻¹⁶ of the true power, so within 2⁻¹⁵ of the other's, under 512 ULP. G's Gamma is 1, so G
+/// is its line alone, and R's is the lower limit, the power 100.
+#[test]
+fn grade_with_gamma_on_the_gpu_is_within_512_ulp_of_the_cpu_result() {
+    let path = directory("grade").join("exact.exr");
+    exact_exr(&path);
+    let mut devices = Devices::new();
+    let gamma = ("gamma", [0.01, 1.0, 2.2]);
+    let lines = [
+        gamma,
+        ("gain", [2.0, 0.5, 4.0]),
+        ("offset", [0.25, -1.0, 0.0]),
+    ];
+    for colours in [&lines[..1], &lines[..]] {
+        for (black, white) in [(true, false), (true, true), (false, false)] {
+            let mut node = grade(colours);
+            node.set_value("blackClamp", Value::Bool(black)).unwrap();
+            node.set_value("whiteClamp", Value::Bool(white)).unwrap();
+            let key = key(&chain([reader(&path), node]), 2);
+            let what = format!("Grade with {colours:?}, clamps {black} and {white}");
+            devices.assert_agree(&key, 512, &what);
         }
     }
 }

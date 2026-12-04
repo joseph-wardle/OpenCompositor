@@ -683,13 +683,23 @@ impl Evaluator {
                         &saturation::maps(values),
                         &mut released,
                     )),
-                    NodeKind::Grade => Ok(pointwise::record(
-                        gpu,
-                        &mut encoder,
-                        source,
-                        &grade::maps(values),
-                        &mut released,
-                    )),
+                    NodeKind::Grade => {
+                        let maps = grade::maps(values);
+                        let linear = pointwise::record(
+                            gpu,
+                            &mut encoder,
+                            source,
+                            &maps.linear,
+                            &mut released,
+                        );
+                        Ok(pointwise::record(
+                            gpu,
+                            &mut encoder,
+                            &linear,
+                            &maps.gamma,
+                            &mut released,
+                        ))
+                    }
                     NodeKind::Premult => Ok(pointwise::record(
                         gpu,
                         &mut encoder,
