@@ -736,12 +736,16 @@ impl Evaluator {
                     &saturation::maps(values),
                     released,
                 ))),
-                NodeKind::Grade => Ok(Some(pointwise::compute(
-                    &self.pool,
-                    source(),
-                    &grade::maps(values),
-                    released,
-                ))),
+                NodeKind::Grade => {
+                    let maps = grade::maps(values);
+                    let linear = pointwise::compute(&self.pool, source(), &maps.linear, released);
+                    Ok(Some(pointwise::compute(
+                        &self.pool,
+                        &linear,
+                        &maps.gamma,
+                        released,
+                    )))
+                }
                 NodeKind::Premult => Ok(Some(pointwise::compute(
                     &self.pool,
                     source(),

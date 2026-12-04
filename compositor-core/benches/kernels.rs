@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use opencompositor_core::Window;
 use opencompositor_core::bench::{Pool, fold, line, map, map_span};
 use opencompositor_kernels::{
-    Axis, BoxPass, BoxSum, Exposure, GradeLinear, Map, Merge, Premult, Saturation, Unpremult,
+    Axis, BoxPass, BoxSum, Exposure, GradeGamma, GradeLinear, Map, Merge, Premult, Saturation,
+    Unpremult,
 };
 
 /// A 4K plate. Its three colour planes go through; alpha is shared unchanged, so neither
@@ -138,6 +139,20 @@ fn main() {
             b: -0.1,
             low: 0.0,
             high: f32::INFINITY,
+        },
+        &calls,
+        copy_throughput,
+    );
+    println!("Grade with Gamma 2.2 on {WIDTH}x{HEIGHT} RGB, median of {RUNS} runs");
+    map_line(
+        &pool,
+        "pool, reused outputs",
+        &GradeGamma {
+            a: 1.25,
+            b: -0.1,
+            low: 0.0,
+            high: f32::INFINITY,
+            power: (1.0 / 2.2) as f32,
         },
         &calls,
         copy_throughput,

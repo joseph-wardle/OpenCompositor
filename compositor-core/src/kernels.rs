@@ -744,7 +744,8 @@ mod tests {
     use std::collections::HashSet;
 
     use opencompositor_kernels::{
-        BoxPass, BoxSum, Exposure, GradeLinear, Merge, Premult, Saturation, Unpremult, ulp_distance,
+        BoxPass, BoxSum, Exposure, GradeGamma, GradeLinear, Merge, Premult, Saturation, Unpremult,
+        ulp_distance,
     };
 
     use super::*;
@@ -787,6 +788,16 @@ mod tests {
             b: 0.0,
             low: 0.0,
             high: 1.0,
+        };
+        kernels
+            .map(&mut encoder, &op, [(&input, size)], size, [&output])
+            .expect("planes of one size");
+        let op = GradeGamma {
+            a: 1.0,
+            b: 0.0,
+            low: 0.0,
+            high: 1.0,
+            power: 0.5,
         };
         kernels
             .map(&mut encoder, &op, [(&input, size)], size, [&output])
@@ -1146,6 +1157,96 @@ mod tests {
             }
         }
         println!("grade_linear on the GPU: at worst {worst:.3} of its bound from the CPU");
+    }
+
+    /// Grade with gamma on the GPU against the formula in f64 on the same f32 op values, within
+    /// the bound the kernel crate's function is held to: `2⁻¹⁶ × |reference|`, and gamma's own
+    /// change across the line's `4ε × (|a × v| + |b|)` either side of the clamped line. A line
+    /// flushed below the smallest normal, or a result there, may give 0, and results that
+    /// overflow f32 are left out. Non-finite CPU results agree by class and zeros by sign, as
+    /// the line's do. p = 100 first: its budget is the closest.
+    #[test]
+    fn grade_gamma_on_the_gpu_is_within_its_bound_of_the_formula() {
+        let (device, queue) = headless::device();
+        let mut kernels = Kernels::new(&device);
+        let inf = f32::INFINITY;
+        let reference = |u: f64, p: f64| {
+            if u.is_sign_negative() {
+                u
+            } else if u < 1.0 {
+                u.powf(p)
+            } else {
+                1.0 + (u - 1.0) * p
+            }
+        };
+        let lines = [
+            (1.25, -0.1, -inf, inf),
+            (2.0, 0.5, 0.0, inf),
+            (-1.0, 1.0, -inf, 1.0),
+            (0.3, 0.18, 0.0, 1.0),
+        ];
+        for power in [100.0, 1.0e-6, 0.01, 1.0 / 2.2, 2.2, 5.0] {
+            let p = f64::from(power);
+            let mut worst = 0.0f64;
+            for (width, height) in SIZES {
+                let size = at_origin(width, height);
+                let texels = texels((width * height) as usize);
+                let input = headless::upload(&device, &queue, width, height, &texels);
+                for (a, b, low, high) in lines {
+                    let op = GradeGamma {
+                        a,
+                        b,
+                        low,
+                        high,
+                        power,
+                    };
+                    let output = headless::output(&device, width, height);
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    kernels
+                        .map(&mut encoder, &op, [(&input, size)], size, [&output])
+                        .expect("two planes of one size");
+                    queue.submit([encoder.finish()]);
+                    let result = headless::readback(&device, &queue, &output);
+                    for (i, (&actual, &v)) in result.iter().zip(&texels).enumerate() {
+                        let cpu = opencompositor_kernels::grade_gamma(v, a, b, low, high, power);
+                        let what = format!(
+                            "{width}x{height} texel {i}: {v:?} through {op:?} gave {actual:?}, \
+                             the CPU {cpu:?}"
+                        );
+                        if !cpu.is_finite() {
+                            assert_eq!(ulp_distance(actual, cpu), 0, "{what}");
+                            continue;
+                        }
+                        if actual == 0.0 && cpu == 0.0 {
+                            assert_eq!(actual.to_bits(), cpu.to_bits(), "{what}: zero sign");
+                        }
+                        let (av, bv) = (f64::from(a) * f64::from(v), f64::from(b));
+                        let u = (av + bv).clamp(f64::from(low), f64::from(high));
+                        let delta = 4.0 * f64::from(f32::EPSILON) * (av.abs() + bv.abs());
+                        let expected = reference(u, p);
+                        let change = (reference(u + delta, p) - expected)
+                            .max(expected - reference(u - delta, p));
+                        let bound = expected.abs() / 65536.0 + change;
+                        if expected.abs() + bound > f64::from(f32::MAX) {
+                            continue;
+                        }
+                        let error = (f64::from(actual) - expected).abs();
+                        let normal = f64::from(f32::MIN_POSITIVE);
+                        let flushed = actual == 0.0
+                            && (u.abs() <= normal + delta
+                                || expected.abs() < normal * (1.0 + 1.0 / 65536.0));
+                        assert!(error <= bound || flushed, "{what}, not {expected:e}");
+                        if bound > 0.0 && !flushed {
+                            worst = worst.max(error / bound);
+                        }
+                    }
+                }
+            }
+            println!(
+                "grade_gamma on the GPU at p = {power}: at worst {worst:.3} of its bound from the \
+                 formula"
+            );
+        }
     }
 
     /// Alphas for the GPU over test: the usual range, beyond it, and the non-finite classes.

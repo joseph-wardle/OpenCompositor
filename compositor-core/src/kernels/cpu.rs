@@ -332,7 +332,9 @@ fn fold_samples<F: Fold<G, O>, const G: usize, const O: usize>(
 
 #[cfg(test)]
 mod tests {
-    use opencompositor_kernels::{Exposure, GradeLinear, Merge, Premult, Saturation, Unpremult};
+    use opencompositor_kernels::{
+        Exposure, GradeGamma, GradeLinear, Merge, Premult, Saturation, Unpremult,
+    };
 
     use super::*;
 
@@ -405,8 +407,8 @@ mod tests {
         }
     }
 
-    /// Grade's line and clamps through the map, one span of every length, against the kernel
-    /// crate's function bit for bit.
+    /// Grade's line and clamps, and with gamma, through the map, one span of every length,
+    /// against the kernel crate's functions bit for bit.
     fn grade_matches_the_kernel_crate(level: Level) {
         let unwritten = f32::from_bits(0x7f80_0001);
         let inf = f32::INFINITY;
@@ -438,6 +440,27 @@ mod tests {
                 for (i, (&s, &d)) in src.iter().zip(&dst).enumerate() {
                     let expected =
                         opencompositor_kernels::grade_linear(s, op.a, op.b, op.low, op.high);
+                    assert_eq!(
+                        d.to_bits(),
+                        expected.to_bits(),
+                        "{level:?}, {len} samples: sample {i} ({s:e}) through {op:?} gave {d:e}, \
+                         not {expected:e}"
+                    );
+                }
+            }
+            for (power, low) in [(100.0, -inf), (1.0 / 2.2, 0.0), (1.0e-6, -inf)] {
+                let op = GradeGamma {
+                    a: 1.25,
+                    b: -0.1,
+                    low,
+                    high: inf,
+                    power,
+                };
+                let mut dst = vec![unwritten; len];
+                map_span(level, &op, [&src], [&mut dst]);
+                for (i, (&s, &d)) in src.iter().zip(&dst).enumerate() {
+                    let expected =
+                        opencompositor_kernels::grade_gamma(s, op.a, op.b, op.low, op.high, power);
                     assert_eq!(
                         d.to_bits(),
                         expected.to_bits(),
