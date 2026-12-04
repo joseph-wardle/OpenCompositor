@@ -8,9 +8,8 @@ use std::sync::Arc;
 
 use cxx_qt_lib::QString;
 use opencompositor_core::{
-    Command, EditError, Event, FRAME_LIMIT, FileIntent, FloatParameter, KeyState, Panel, Parameter,
-    ParameterKind, Property, PropertyError, RefusedConnection, Request, Row, Session, Value,
-    ValueState,
+    Command, EditError, Event, FRAME_LIMIT, FileIntent, KeyState, Panel, Parameter, ParameterKind,
+    Property, PropertyError, RefusedConnection, Request, Row, Session, Value, ValueState,
 };
 
 use crate::qt::ffi::{self, PanelGestureKind, RowKeys, RowKind};
@@ -64,13 +63,14 @@ fn row(row: &Row) -> ffi::PanelRow {
     let parameter = row.parameter;
     let mut components = <[QString; 3]>::default();
     let mut checked = false;
+    let mut grey = false;
     let (kind, tooltip, text, ticks, tick) = match (&parameter.kind, &row.value) {
         (ParameterKind::Float(float), value) => {
             let value = match value {
                 Some(Value::Float(value)) => *value,
                 _ => float.default,
             };
-            let slider = Slider::of(float);
+            let slider = Slider::of(&float.slider);
             let tooltip = format!("Default: {}", number(float.default));
             (
                 RowKind::Float,
@@ -104,9 +104,20 @@ fn row(row: &Row) -> ffi::PanelRow {
                 Some(Value::Color(value)) => *value,
                 _ => color.default,
             };
+            grey = is_grey(value);
             components = value.map(|component| QString::from(&number(component)));
-            let tooltip = format!("Default: {}", color.default.map(number).join(", "));
-            (RowKind::Color, tooltip, QString::default(), 0, 0)
+            let slider = Slider::of(&color.slider);
+            let tooltip = format!(
+                "Default: {}\nThe slider sets R, G and B together, shown while they are equal",
+                color.default.map(number).join(", ")
+            );
+            (
+                RowKind::Color,
+                tooltip,
+                QString::default(),
+                slider.ticks,
+                slider.tick(value[0]),
+            )
         }
         (ParameterKind::Bool { default }, value) => {
             checked = match value {
@@ -137,6 +148,7 @@ fn row(row: &Row) -> ffi::PanelRow {
         checked,
         ticks,
         tick,
+        grey,
         editable: true,
         unused: false,
         keys: match row.keys {
@@ -168,6 +180,7 @@ fn property_row(panel: &Panel, property: &Property) -> ffi::PanelRow {
         checked: false,
         ticks: 0,
         tick: 0,
+        grey: false,
         editable: property.editor.is_some(),
         unused: property.unused,
         keys: RowKeys::None,
@@ -198,6 +211,7 @@ fn connection_row(refused: &RefusedConnection) -> ffi::PanelRow {
         checked: false,
         ticks: 0,
         tick: 0,
+        grey: false,
         editable: false,
         unused: false,
         keys: RowKeys::None,
@@ -214,7 +228,14 @@ pub fn number(value: f64) -> String {
     }
 }
 
-/// A float slider's positions: its range in steps of the power of ten nearest a thousandth of it.
+/// Whether a colour's components are equal as the panel shows them, which shows its slider: one
+/// that sets all three then moves none further than its fields show.
+fn is_grey(color: [f64; 3]) -> bool {
+    let [r, g, b] = color.map(number);
+    r == g && g == b
+}
+
+/// A slider's positions: its range in steps of the power of ten nearest a thousandth of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Slider {
     /// The first position's value, and each step's, in steps.
@@ -225,8 +246,8 @@ struct Slider {
 }
 
 impl Slider {
-    fn of(float: &FloatParameter) -> Slider {
-        let (start, end) = (*float.slider.start(), *float.slider.end());
+    fn of(range: &RangeInclusive<f64>) -> Slider {
+        let (start, end) = (*range.start(), *range.end());
         let exponent = ((end - start) / 1000.0).log10().round() as i32;
         let step = 10f64.powi(exponent);
         let start = (start / step).round() as i64;
@@ -302,11 +323,12 @@ pub fn gesture(gesture: ffi::PanelGesture) {
         return;
     };
     let tick_value = |tick| match &parameter.kind {
-        ParameterKind::Float(float) => Value::Float(Slider::of(float).value(tick)),
-        ParameterKind::Frame { .. }
-        | ParameterKind::File
-        | ParameterKind::Color(_)
-        | ParameterKind::Bool { .. } => unreachable!("only a float row has a slider"),
+        ParameterKind::Float(float) => Value::Float(Slider::of(&float.slider).value(tick)),
+        // Shown only while the three are equal, it sets all three.
+        ParameterKind::Color(color) => Value::Color([Slider::of(&color.slider).value(tick); 3]),
+        ParameterKind::Frame { .. } | ParameterKind::File | ParameterKind::Bool { .. } => {
+            unreachable!("only a float or colour row has a slider")
+        }
     };
     let edited = match gesture.kind {
         PanelGestureKind::DragBegan => {
@@ -512,13 +534,17 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_is_grey_when_its_components_are_equal_as_shown() {
+        assert!(is_grey([0.5; 3]));
+        assert!(is_grey([-0.0, 0.0, 0.00001]));
+        assert!(is_grey([1.0, 1.00004, 0.99996]));
+        assert!(!is_grey([1.0, 1.0, 1.0001]));
+        assert!(!is_grey([0.0, 0.0, 0.0001]));
+    }
+
+    #[test]
     fn a_slider_steps_by_the_power_of_ten_nearest_a_thousandth_of_its_range() {
-        let float = |slider| FloatParameter {
-            default: 0.0,
-            slider,
-            limits: -100.0..=100.0,
-        };
-        let stops = Slider::of(&float(-6.0..=6.0));
+        let stops = Slider::of(&(-6.0..=6.0));
         assert_eq!((stops.exponent, stops.ticks), (-2, 1200));
         assert_eq!(
             [0, 600, 1077, 1200].map(|tick| stops.value(tick)),
@@ -528,7 +554,11 @@ mod tests {
             [-6.0, 4.77, 100.0, -7.0].map(|value| stops.tick(value)),
             [0, 1077, 1200, 0]
         );
-        let wide = Slider::of(&float(0.0..=50_000.0));
+        let wide = Slider::of(&(0.0..=50_000.0));
         assert_eq!((wide.exponent, wide.ticks, wide.value(3)), (2, 500, 300.0));
+        // Grade's Gamma.
+        let gamma = Slider::of(&(0.2..=5.0));
+        assert_eq!((gamma.exponent, gamma.ticks), (-2, 480));
+        assert_eq!((gamma.value(80), gamma.tick(1.0)), (1.0, 80));
     }
 }

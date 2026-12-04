@@ -30,11 +30,12 @@ use crate::parameter::{ColorParameter, Parameter, ParameterKind, Resolved};
 /// The whole finite range.
 const ANY: RangeInclusive<f64> = -f64::MAX..=f64::MAX;
 
-/// A colour parameter within `limits`.
+/// A colour parameter whose slider covers `slider`, within `limits`.
 const fn color(
     name: &'static str,
     label: &'static str,
     default: f64,
+    slider: RangeInclusive<f64>,
     limits: RangeInclusive<f64>,
 ) -> Parameter {
     Parameter {
@@ -42,6 +43,7 @@ const fn color(
         label,
         kind: ParameterKind::Color(ColorParameter {
             default: [default; 3],
+            slider,
             limits,
         }),
     }
@@ -54,15 +56,15 @@ pub(super) const NODE_TYPE: NodeType = NodeType {
     step: "Create Grade",
     color: COLOR_CORRECTION,
     parameters: &[
-        color("blackpoint", "Blackpoint", 0.0, ANY),
-        color("whitepoint", "Whitepoint", 1.0, ANY),
-        color("lift", "Lift", 0.0, ANY),
-        color("gain", "Gain", 1.0, ANY),
-        color("multiply", "Multiply", 1.0, ANY),
-        color("offset", "Offset", 0.0, ANY),
+        color("blackpoint", "Blackpoint", 0.0, -1.0..=1.0, ANY),
+        color("whitepoint", "Whitepoint", 1.0, 0.0..=4.0, ANY),
+        color("lift", "Lift", 0.0, -1.0..=1.0, ANY),
+        color("gain", "Gain", 1.0, 0.0..=4.0, ANY),
+        color("multiply", "Multiply", 1.0, 0.0..=4.0, ANY),
+        color("offset", "Offset", 0.0, -1.0..=1.0, ANY),
         // Above 0, Nuke's step at 0 and below refused, and at most 10⁶, so that the power, its
         // reciprocal, is a normal f32 that sends no infinity through the line to NaN.
-        color("gamma", "Gamma", 1.0, 0.01..=1.0e6),
+        color("gamma", "Gamma", 1.0, 0.2..=5.0, 0.01..=1.0e6),
         Parameter {
             name: "blackClamp",
             label: "Black Clamp",

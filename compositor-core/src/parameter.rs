@@ -75,6 +75,9 @@ pub struct FloatParameter {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorParameter {
     pub default: [f64; 3],
+    /// The range a slider covers, in each component. A typed value may go beyond it, as far as
+    /// the limits.
+    pub slider: RangeInclusive<f64>,
     /// The values each component accepts at all.
     pub limits: RangeInclusive<f64>,
 }

@@ -176,9 +176,11 @@ pub mod ffi {
         components: [QString; 3],
         /// Bool only: whether the box is checked.
         checked: bool,
-        /// Float only: the slider's positions from 0, and where it is.
+        /// Float and Color: the slider's positions from 0, and where it is.
         ticks: i32,
         tick: i32,
+        /// Color only: whether R, G and B are equal as shown, which shows the slider.
+        grey: bool,
         /// Property only: whether a value can be typed, and whether evaluation ignores it. A
         /// connection is never typed into.
         editable: bool,

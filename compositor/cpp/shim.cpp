@@ -927,8 +927,7 @@ void ParameterPanel::show_panel(const PanelData &data) {
 bool ParameterPanel::same_rows(const PanelData &data) const {
     if (rows.size() != data.rows.size()) return false;
     for (size_t i = 0; i < rows.size(); ++i)
-        if (rows[i].name != data.rows[i].name || rows[i].label->text() != data.rows[i].label ||
-            rows[i].kind != data.rows[i].kind)
+        if (rows[i].name != data.rows[i].name || rows[i].kind != data.rows[i].kind)
             return false;
     return true;
 }
@@ -981,6 +980,20 @@ void ParameterPanel::rebuild(const PanelData &data) {
             connect(field, &QLineEdit::editingFinished, this, committed);
             return field;
         };
+        // The row's slider, whose drag is one step.
+        auto new_slider = [=, this, ticks = data.ticks] {
+            auto *slider = new ParameterSlider(content);
+            slider->setRange(0, ticks);
+            connect(slider, &QSlider::sliderPressed, this,
+                    [=, this] { send(PanelGestureKind::DragBegan, name, slider->value()); });
+            connect(slider, &QSlider::sliderMoved, this,
+                    [=, this](int tick) { send(PanelGestureKind::Dragged, name, tick); });
+            connect(slider, &QSlider::sliderReleased, this,
+                    [=, this] { send(PanelGestureKind::DragEnded, name); });
+            slider->cancelled = [=, this] { send(PanelGestureKind::DragCancelled, name); };
+            slider->reset = [=, this] { send(PanelGestureKind::Reset, name); };
+            return slider;
+        };
         QLineEdit *field = nullptr;
         std::array<QLineEdit *, 3> components{};
         QCheckBox *check = nullptr;
@@ -1007,22 +1020,16 @@ void ParameterPanel::rebuild(const PanelData &data) {
             }
             box->addStretch(1);
             grid->addLayout(box, index, 1, 1, 2);
+            // On a line of its own in the float sliders' column, which collapses while the
+            // slider is hidden.
+            row_slider = new_slider();
+            grid->addWidget(row_slider, ++index, 2);
         } else if (data.kind == RowKind::Float) {
             field->setFixedWidth(field->fontMetrics().horizontalAdvance(QStringLiteral("-000.0000")) +
                                  12);
-            auto *slider = new ParameterSlider(content);
-            slider->setRange(0, data.ticks);
-            connect(slider, &QSlider::sliderPressed, this,
-                    [=, this] { send(PanelGestureKind::DragBegan, name, slider->value()); });
-            connect(slider, &QSlider::sliderMoved, this,
-                    [=, this](int tick) { send(PanelGestureKind::Dragged, name, tick); });
-            connect(slider, &QSlider::sliderReleased, this,
-                    [=, this] { send(PanelGestureKind::DragEnded, name); });
-            slider->cancelled = [=, this] { send(PanelGestureKind::DragCancelled, name); };
-            slider->reset = [=, this] { send(PanelGestureKind::Reset, name); };
             grid->addWidget(field, index, 1);
-            grid->addWidget(slider, index, 2);
-            row_slider = slider;
+            row_slider = new_slider();
+            grid->addWidget(row_slider, index, 2);
             row_key = new QToolButton;
             row_key->setAutoRaise(true);
             row_key->setFocusPolicy(Qt::NoFocus);
@@ -1069,6 +1076,7 @@ void ParameterPanel::rebuild(const PanelData &data) {
 
 void ParameterPanel::refresh(Row &row, const PanelRow &data) {
     row.authored = data.authored;
+    row.label->setText(data.label);
     QFont font = row.label->font();
     font.setBold(data.authored);
     row.label->setFont(font);
@@ -1090,9 +1098,13 @@ void ParameterPanel::refresh(Row &row, const PanelRow &data) {
     }
     if (row.kind == RowKind::Property || row.kind == RowKind::Connection)
         row.field->setReadOnly(!data.editable);
+    // Not mid-drag: hidden then, the slider would lose its drag without a release, leaving every
+    // shortcut claimed.
     if (row.slider && !row.slider->isSliderDown()) {
         QSignalBlocker blocker(row.slider);
         row.slider->setValue(data.tick);
+        // It sets all three components, so shows only while they are equal.
+        if (row.kind == RowKind::Color) row.slider->setVisible(data.grey);
     }
     if (row.key && row.keys != data.keys) {
         row.keys = data.keys;
