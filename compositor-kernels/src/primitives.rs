@@ -128,6 +128,27 @@ macro_rules! map_entry {
             $crate::gpu::map_2_1(id, places, $op, (a, b), output);
         }
     };
+    (3 => 3, $op:ty) => {
+        pub const ENTRY: &str = $crate::primitives::within_crate(concat!(module_path!(), "::map"));
+
+        #[cfg(target_arch = "spirv")]
+        #[spirv_std::spirv(compute(threads(16, 16)))] // WORKGROUP
+        pub fn map(
+            #[spirv(global_invocation_id)] id: spirv_std::glam::UVec3,
+            #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] params: &$crate::MapParams<
+                $op,
+                3,
+            >,
+            #[spirv(descriptor_set = 0, binding = 1)] a: &$crate::gpu::Input,
+            #[spirv(descriptor_set = 0, binding = 2)] b: &$crate::gpu::Input,
+            #[spirv(descriptor_set = 0, binding = 3)] c: &$crate::gpu::Input,
+            #[spirv(descriptor_set = 0, binding = 4)] x: &$crate::gpu::Output,
+            #[spirv(descriptor_set = 0, binding = 5)] y: &$crate::gpu::Output,
+            #[spirv(descriptor_set = 0, binding = 6)] z: &$crate::gpu::Output,
+        ) {
+            $crate::gpu::map_3_3(id, &params.map, params.op, (a, b, c), (x, y, z));
+        }
+    };
 }
 
 pub(crate) use map_entry;

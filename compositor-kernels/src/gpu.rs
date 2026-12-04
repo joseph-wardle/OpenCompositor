@@ -67,6 +67,30 @@ pub(crate) fn map_2_1<M: Map<2, 1>>(
     unsafe { output.write(at, v) };
 }
 
+/// A map of three inputs to three outputs, one invocation per texel.
+pub(crate) fn map_3_3<M: Map<3, 3>>(
+    id: UVec3,
+    places: &MapPlaces<3>,
+    op: M,
+    (a, b, c): (&Input, &Input, &Input),
+    (x, y, z): (&Output, &Output, &Output),
+) {
+    if id.x >= places.width || id.y >= places.height {
+        return;
+    }
+    let at = IVec2::new(id.x as i32, id.y as i32);
+    let (a, _) = placed(a, at, &places.places[0]);
+    let (b, _) = placed(b, at, &places.places[1]);
+    let (c, _) = placed(c, at, &places.places[2]);
+    let [u, v, w] = op.apply([a, b, c]);
+    // SAFETY: as for `map_1_1`, for each output.
+    unsafe {
+        x.write(at, u);
+        y.write(at, v);
+        z.write(at, w);
+    }
+}
+
 type Planes<'a> = (&'a Input, &'a Input, &'a Input, &'a Input);
 type Outputs<'a> = (&'a Output, &'a Output, &'a Output, &'a Output);
 

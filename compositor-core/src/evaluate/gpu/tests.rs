@@ -5,7 +5,7 @@ use opencompositor_kernels::{BoxPass, Exposure, ulp_distance};
 use super::*;
 use crate::evaluate::tests::{
     blur, chain, exposure, finite_plane, gain, graph, image, key, merge, premult, reader,
-    unpremult, write_png,
+    saturation, unpremult, write_png,
 };
 use crate::fixtures::{directory, write_exr};
 use crate::kernels::headless;
@@ -211,6 +211,45 @@ fn premult_on_the_gpu_is_the_cpu_result_over_whole_images() {
     let mut devices = Devices::new();
     let key = key(&chain([reader(&path), premult()]), 2);
     devices.assert_agree(&key, 0, "Premult");
+}
+
+/// Saturation on values whose every step is exact, so that a driver splitting a fused step
+/// rounds no differently: colour of zeros and powers of two of either sign, and Amounts of 0,
+/// powers of two and the default. A holds the special values.
+#[test]
+fn saturation_on_the_gpu_is_the_cpu_result_on_exact_values() {
+    let path = directory("saturation").join("exact.exr");
+    let (width, height) = (37, 19);
+    let exact = |seed: usize| -> Vec<f32> {
+        (seed..seed + width * height)
+            .map(|i| match i % 5 {
+                0 => 0.0,
+                1 => -0.0,
+                _ => {
+                    let magnitude = 2f32.powi((i * 13 % 61) as i32 - 30);
+                    if i % 3 == 0 { -magnitude } else { magnitude }
+                }
+            })
+            .collect()
+    };
+    let channels = vec![
+        ("R", exact(0)),
+        ("G", exact(7)),
+        ("B", exact(19)),
+        ("A", special_values(width * height, 3)),
+    ];
+    write_exr(
+        &path,
+        ((0, 0), (32, 16)),
+        (-3, -2),
+        (width, height),
+        channels,
+    );
+    let mut devices = Devices::new();
+    for amount in [None, Some(0.0), Some(0.5), Some(2.0), Some(-1.0)] {
+        let key = key(&chain([reader(&path), saturation(amount)]), 2);
+        devices.assert_agree(&key, 0, &format!("Saturation at {amount:?}"));
+    }
 }
 
 /// Within 3 ULP, for the 2.5 Vulkan allows the division.

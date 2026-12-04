@@ -332,7 +332,7 @@ fn fold_samples<F: Fold<G, O>, const G: usize, const O: usize>(
 
 #[cfg(test)]
 mod tests {
-    use opencompositor_kernels::{Exposure, Merge, Premult, Unpremult};
+    use opencompositor_kernels::{Exposure, Merge, Premult, Saturation, Unpremult};
 
     use super::*;
 
@@ -435,6 +435,37 @@ mod tests {
         }
     }
 
+    /// Saturation through the map, one span of three colour planes of every length, against
+    /// the kernel crate's function bit for bit.
+    fn saturation_matches_the_kernel_crate(level: Level) {
+        let unwritten = f32::from_bits(0x7f80_0001);
+        for len in (0..=70).chain([255, 1000, 4097]) {
+            // The same classes against each other at every offset.
+            let colour = [0, 5, 9].map(|seed| samples(len + seed)[seed..].to_vec());
+            for amount in [0.0, 0.3, 2.0, -16.0] {
+                let mut dst: [Vec<f32>; 3] = [(); 3].map(|()| vec![unwritten; len]);
+                let op = Saturation { amount };
+                map_span(
+                    level,
+                    &op,
+                    colour.each_ref().map(Vec::as_slice),
+                    dst.each_mut().map(Vec::as_mut_slice),
+                );
+                for i in 0..len {
+                    let expected =
+                        opencompositor_kernels::saturation(colour.each_ref().map(|c| c[i]), amount);
+                    for channel in 0..3 {
+                        assert_eq!(
+                            dst[channel][i].to_bits(),
+                            expected[channel].to_bits(),
+                            "{level:?}, {len} samples at {amount}: sample {i} of plane {channel}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Merge through the fold, one span of four planes of every length with one layer and with
     /// two, against over and then mix from the kernel crate bit for bit, and Mix 1 as the
     /// stack itself.
@@ -501,6 +532,7 @@ mod tests {
         exposure_matches_the_kernel_crate(level);
         by_alpha_matches_the_kernel_crate(level, &Premult, opencompositor_kernels::premult);
         by_alpha_matches_the_kernel_crate(level, &Unpremult, opencompositor_kernels::unpremult);
+        saturation_matches_the_kernel_crate(level);
         merge_matches_the_kernel_crate(level);
     }
 
@@ -512,6 +544,7 @@ mod tests {
             exposure_matches_the_kernel_crate(level);
             by_alpha_matches_the_kernel_crate(level, &Premult, opencompositor_kernels::premult);
             by_alpha_matches_the_kernel_crate(level, &Unpremult, opencompositor_kernels::unpremult);
+            saturation_matches_the_kernel_crate(level);
             merge_matches_the_kernel_crate(level);
         }
     }
@@ -524,6 +557,7 @@ mod tests {
             exposure_matches_the_kernel_crate(level);
             by_alpha_matches_the_kernel_crate(level, &Premult, opencompositor_kernels::premult);
             by_alpha_matches_the_kernel_crate(level, &Unpremult, opencompositor_kernels::unpremult);
+            saturation_matches_the_kernel_crate(level);
             merge_matches_the_kernel_crate(level);
         }
     }
@@ -604,6 +638,53 @@ mod tests {
                 );
                 let actual = dst[(y * 10 + x) as usize];
                 assert_eq!(actual.to_bits(), expected.to_bits(), "({x}, {y})");
+            }
+        }
+    }
+
+    /// The map of three inputs to three outputs over the pool, each input offset differently
+    /// in the output and reaching past it: each output's samples are Saturation's of the three
+    /// inputs' samples at their position, each zero where its input is not, in order.
+    #[test]
+    fn a_map_of_three_inputs_places_each() {
+        let pool = Pool::new();
+        let windows = [window(3, -2, 9, 6), window(-1, 1, 6, 8), window(2, 3, 5, 5)];
+        let output = window(0, 0, 10, 7);
+        let firsts = [1.0, 0.5, -0.25];
+        let srcs: [Vec<f32>; 3] = std::array::from_fn(|n| {
+            (0..windows[n].area())
+                .map(|i| i as f32 + firsts[n])
+                .collect()
+        });
+        let mut dst: [Vec<f32>; 3] = [(); 3].map(|()| vec![f32::NAN; output.area() as usize]);
+        let op = Saturation { amount: 2.0 };
+        map(
+            &pool,
+            &op,
+            std::array::from_fn(|n| (&srcs[n][..], windows[n])),
+            output,
+            dst.each_mut().map(Vec::as_mut_slice),
+        );
+        for y in 0..7 {
+            for x in 0..10 {
+                let colour = std::array::from_fn(|n| {
+                    let window = windows[n];
+                    if window.contains(x, y) {
+                        let at = (y - window.y) as u32 * window.width + (x - window.x) as u32;
+                        srcs[n][at as usize]
+                    } else {
+                        0.0
+                    }
+                });
+                let expected = opencompositor_kernels::saturation(colour, op.amount);
+                for channel in 0..3 {
+                    let actual = dst[channel][(y * 10 + x) as usize];
+                    assert_eq!(
+                        actual.to_bits(),
+                        expected[channel].to_bits(),
+                        "({x}, {y}) plane {channel}"
+                    );
+                }
             }
         }
     }

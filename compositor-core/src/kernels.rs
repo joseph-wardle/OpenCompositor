@@ -744,7 +744,7 @@ mod tests {
     use std::collections::HashSet;
 
     use opencompositor_kernels::{
-        BoxPass, BoxSum, Exposure, Merge, Premult, Unpremult, ulp_distance,
+        BoxPass, BoxSum, Exposure, Merge, Premult, Saturation, Unpremult, ulp_distance,
     };
 
     use super::*;
@@ -798,6 +798,15 @@ mod tests {
                 [(&input, size), (&input, size)],
                 size,
                 [&output],
+            )
+            .expect("planes of one size");
+        kernels
+            .map(
+                &mut encoder,
+                &Saturation { amount: 0.5 },
+                [(&input, size), (&input, size), (&input, size)],
+                size,
+                [&output, &output, &output],
             )
             .expect("planes of one size");
         let four = [(); 4].map(|()| plane(4, 4));
@@ -1155,6 +1164,120 @@ mod tests {
     #[test]
     fn unpremult_on_the_gpu_is_within_3_ulp_of_the_cpu_definition() {
         assert_by_alpha_agrees(&Unpremult, divisors, 3);
+    }
+
+    /// Colour for the GPU's Saturation: zeros of either sign, the non-finite classes, and
+    /// magnitudes from 2⁻¹⁰⁰ to 2¹²⁰, within which no step overflows or goes subnormal, which
+    /// Vulkan leaves to the driver. `seed` shifts the pattern, so that planes differ.
+    fn colours(count: usize, seed: usize) -> Vec<f32> {
+        const SPECIAL: [f32; 8] = [
+            0.0,
+            -0.0,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            1.0,
+            -1.0,
+            0.18,
+        ];
+        (seed..seed + count)
+            .map(|i| {
+                if i % 3 == 0 {
+                    SPECIAL[(i / 3) % SPECIAL.len()]
+                } else {
+                    let exponent = (i * 37 % 221) as i32 - 100;
+                    let magnitude = 2f32.powi(exponent) * (1.0 + (i % 7) as f32 / 8.0);
+                    if i % 4 < 2 { magnitude } else { -magnitude }
+                }
+            })
+            .collect()
+    }
+
+    /// Saturation on the GPU against the CPU's map within `4 · (1 + |amount|) · ε · max(|r|,
+    /// |g|, |b|)`, a driver splitting each fused step; non-finite results agree by class and
+    /// zeros by sign. G and B are offset from the output, reaching past opposite corners, so
+    /// that each of the three inputs is placed on its own.
+    #[test]
+    fn saturation_on_the_gpu_is_within_its_bound_of_the_cpu_definition() {
+        let (device, queue) = headless::device();
+        let mut kernels = Kernels::new(&device);
+        let pool = crate::evaluate::Pool::new();
+        let mut worst = 0.0f64;
+        for (width, height) in SIZES {
+            let output = at_origin(width, height);
+            let windows = [
+                output,
+                window(-1, 1, width, height),
+                window(1, -1, width, height),
+            ];
+            let colour: [Vec<f32>; 3] =
+                std::array::from_fn(|n| colours(output.area() as usize, 5 * n));
+            let planes = colour
+                .each_ref()
+                .map(|plane| headless::upload(&device, &queue, width, height, plane));
+            for amount in [0.0, 0.3, 2.0, -16.0] {
+                let op = Saturation { amount };
+                let mut expected: [Vec<f32>; 3] =
+                    [(); 3].map(|()| vec![0.0; output.area() as usize]);
+                cpu::map(
+                    &pool,
+                    &op,
+                    std::array::from_fn(|n| (&colour[n][..], windows[n])),
+                    output,
+                    expected.each_mut().map(Vec::as_mut_slice),
+                );
+                let results = [(); 3].map(|()| headless::output(&device, width, height));
+                let mut encoder = device.create_command_encoder(&Default::default());
+                kernels
+                    .map(
+                        &mut encoder,
+                        &op,
+                        std::array::from_fn(|n| (&planes[n], windows[n])),
+                        output,
+                        results.each_ref(),
+                    )
+                    .expect("planes over their windows");
+                queue.submit([encoder.finish()]);
+                let results = results.map(|plane| headless::readback(&device, &queue, &plane));
+                for i in 0..output.area() as usize {
+                    let (x, y) = ((i as u32 % width) as i32, (i as u32 / width) as i32);
+                    let inputs: [f32; 3] = std::array::from_fn(|n| {
+                        let window = windows[n];
+                        if window.contains(x, y) {
+                            let at = (y - window.y) as u32 * window.width + (x - window.x) as u32;
+                            colour[n][at as usize]
+                        } else {
+                            0.0
+                        }
+                    });
+                    let largest = inputs
+                        .iter()
+                        .fold(0.0f64, |m, v| m.max(f64::from(*v).abs()));
+                    let bound =
+                        4.0 * (1.0 + f64::from(amount).abs()) * f64::from(f32::EPSILON) * largest;
+                    for channel in 0..3 {
+                        let (actual, expected) = (results[channel][i], expected[channel][i]);
+                        let what = format!(
+                            "{width}x{height} texel {i} plane {channel}: {inputs:?} at {amount} \
+                             gave {actual:?}, not {expected:?}"
+                        );
+                        if !expected.is_finite() {
+                            assert_eq!(ulp_distance(actual, expected), 0, "{what}");
+                            continue;
+                        }
+                        if actual == 0.0 && expected == 0.0 {
+                            assert_eq!(actual.to_bits(), expected.to_bits(), "{what}: zero sign");
+                        }
+                        let error = (f64::from(actual) - f64::from(expected)).abs();
+                        assert!(error <= bound, "{what}");
+                        if bound > 0.0 {
+                            worst = worst.max(error / bound);
+                        }
+                    }
+                }
+            }
+        }
+        println!("saturation on the GPU: at worst {worst:.3} of its bound from the CPU");
     }
 
     /// Merge of one layer at Mix 1, over alone, on the GPU against the CPU definition: within

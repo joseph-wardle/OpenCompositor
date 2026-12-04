@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use opencompositor_core::Window;
 use opencompositor_core::bench::{Pool, fold, line, map, map_span};
-use opencompositor_kernels::{Axis, BoxPass, BoxSum, Exposure, Map, Merge, Premult, Unpremult};
+use opencompositor_kernels::{
+    Axis, BoxPass, BoxSum, Exposure, Map, Merge, Premult, Saturation, Unpremult,
+};
 
 /// A 4K plate. Its three colour planes go through; alpha is shared unchanged, so neither
 /// Exposure nor the copy touches one.
@@ -113,6 +115,17 @@ fn main() {
     let verdict = if ratio >= GATE { "pass" } else { "FAIL" };
     println!("  Exposure at {ratio:.2} of the copy's throughput, gate {GATE}: {verdict}");
     let mut failed = ratio < GATE;
+
+    // Saturation, the three colour planes together
+    let [r, g, b] = [0, 1, 2].map(|plane| &inputs[plane][..]);
+    println!("Saturation on {WIDTH}x{HEIGHT} RGB, median of {RUNS} runs");
+    map_line(
+        &pool,
+        "pool, reused outputs",
+        &Saturation { amount: 1.5 },
+        &[[r, g, b]],
+        copy_throughput,
+    );
 
     // Premult and Unpremult, each colour plane with A
     let alpha = plate(PLANES as u32 + 1, area);

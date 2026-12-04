@@ -14,11 +14,7 @@ pub(super) const NODE_TYPE: NodeType = NodeType {
     label: "Exposure",
     type_name: "OcExposure",
     step: "Create Exposure",
-    color: Color {
-        r: 90,
-        g: 130,
-        b: 80,
-    },
+    color: COLOR_CORRECTION,
     parameters: &[Parameter {
         name: "stops",
         label: "Stops",
@@ -37,6 +33,13 @@ pub(super) const NODE_TYPE: NodeType = NodeType {
         expects: Expects::Either,
     }],
     makes: Makes::AsInputs,
+};
+
+/// The colour of the nodes that correct colour, pixel by pixel.
+pub(super) const COLOR_CORRECTION: Color = Color {
+    r: 90,
+    g: 130,
+    b: 80,
 };
 
 /// R, G and B each through the gain, computed here, on the host, so that both devices agree on
