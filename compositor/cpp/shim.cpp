@@ -17,6 +17,7 @@
 #include <QtGui/QScreen>
 #include <QtGui/QWheelEvent>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QDoubleSpinBox>
 #include <QtWidgets/QFileDialog>
@@ -982,11 +983,18 @@ void ParameterPanel::rebuild(const PanelData &data) {
         };
         QLineEdit *field = nullptr;
         std::array<QLineEdit *, 3> components{};
-        if (data.kind != RowKind::Color) field = new_field([=, this] { committed(name); });
+        QCheckBox *check = nullptr;
+        if (data.kind != RowKind::Color && data.kind != RowKind::Bool)
+            field = new_field([=, this] { committed(name); });
         grid->addWidget(label, index, 0);
         QSlider *row_slider = nullptr;
         QToolButton *row_key = nullptr;
-        if (data.kind == RowKind::Color) {
+        if (data.kind == RowKind::Bool) {
+            check = new QCheckBox;
+            connect(check, &QCheckBox::clicked, this,
+                    [=, this] { send(PanelGestureKind::Toggled, name); });
+            grid->addWidget(check, index, 1);
+        } else if (data.kind == RowKind::Color) {
             auto *box = new QHBoxLayout;
             const char *names[3] = {"R", "G", "B"};
             for (int i = 0; i < 3; ++i) {
@@ -1051,7 +1059,7 @@ void ParameterPanel::rebuild(const PanelData &data) {
             box->addWidget(reload);
             grid->addLayout(box, index, 1, 1, 2);
         }
-        rows.push_back(Row{name, label, field, components, row_slider, row_key, std::nullopt,
+        rows.push_back(Row{name, label, field, components, check, row_slider, row_key, std::nullopt,
                            QString(), {}, false, data.kind});
         ++index;
     }
@@ -1065,6 +1073,10 @@ void ParameterPanel::refresh(Row &row, const PanelRow &data) {
     font.setBold(data.authored);
     row.label->setFont(font);
     row.label->setToolTip(data.tooltip);
+    if (row.check) {
+        QSignalBlocker blocker(row.check);
+        row.check->setChecked(data.checked);
+    }
     if (row.field) {
         row.shown = data.text;
         row.field->setText(data.text);

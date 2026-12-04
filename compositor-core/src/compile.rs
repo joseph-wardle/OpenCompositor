@@ -370,6 +370,11 @@ impl Compiler {
                         node.refuse(wrong_type(parameter.label, &attribute, "a file"));
                         continue;
                     }
+                    (ParameterKind::Bool { .. }, &vt::Value::Bool(on)) => Value::Bool(on),
+                    (ParameterKind::Bool { .. }, _) => {
+                        node.refuse(wrong_type(parameter.label, &attribute, "a bool"));
+                        continue;
+                    }
                     (ParameterKind::Color(_), value) => match color(&attribute, value) {
                         Some(color) => Value::Color(color),
                         None => {

@@ -254,6 +254,7 @@ pub(crate) fn author_value(
             };
             (color_type.name(), color_type.typed(color))
         }
+        &Value::Bool(on) => ("bool", vt::Value::Bool(on)),
     };
     let mut spec = attribute_spec(layer, &path, type_name, Variability::Varying)?;
     if spec

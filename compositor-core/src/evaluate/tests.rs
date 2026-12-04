@@ -893,15 +893,17 @@ fn saturation_gives_each_primary_its_weight_at_amount_0_and_shares_alpha() {
     assert!(Plane::ptr_eq(saturated.plane(Channel::A), &alpha));
 }
 
-/// The default Grade, and one whose lines are the identity only as rounded to f32, maps
-/// nothing: every plane is the source's own.
+/// A Grade with Black Clamp off, whose lines are the identity, the default's or only as rounded
+/// to f32, maps nothing: every plane is the source's own.
 #[test]
-fn grade_whose_lines_are_the_identity_is_its_source() {
+fn grade_whose_lines_are_the_identity_and_unclamped_is_its_source() {
     let evaluator = Evaluator::new();
     let source = image(4, 3, [1, 2, 3, 4].map(|seed| finite_plane(12, seed)));
     let near = [1.0 + 1e-12; 3];
     for colours in [&[][..], &[("gain", near), ("offset", [1e-50; 3])][..]] {
-        let key = key(&chain([reader("a.png"), grade(colours)]), 2);
+        let mut node = grade(colours);
+        node.set_value("blackClamp", Value::Bool(false)).unwrap();
+        let key = key(&chain([reader("a.png"), node]), 2);
         let output = evaluator
             .compute_unstopped(&key, &[&source], &mut Vec::new())
             .unwrap();
@@ -914,8 +916,8 @@ fn grade_whose_lines_are_the_identity_is_its_source() {
     }
 }
 
-/// Each channel through its own line, from colours whose `a` and `b` are exact: R's points
-/// equal, so `a` is `10000 × Multiply`; G the identity, its plane the source's; B's every
+/// Each channel through its own line and the default Black Clamp, from colours whose `a` and
+/// `b` are exact: R's points equal, so `a` is `10000 × Multiply`; G the identity; B's every
 /// colour set. A is the source's plane.
 #[test]
 fn grade_takes_each_channel_through_its_line_and_shares_alpha() {
@@ -934,12 +936,16 @@ fn grade_takes_each_channel_through_its_line_and_shares_alpha() {
         .compute_unstopped(&key, &[&source], &mut Vec::new())
         .unwrap();
     // R: a = 10000 × 2, b = −a × 0.5. B: a = 0.5 × 2 ÷ 0.5 = 2, b = −1 + 0.125 − 2 × 0.25.
-    for (channel, a, b) in [(Channel::R, 20000.0, -10000.0), (Channel::B, 2.0, -1.375)] {
+    let lines = [
+        (Channel::R, 20000.0, -10000.0),
+        (Channel::G, 1.0, 0.0),
+        (Channel::B, 2.0, -1.375),
+    ];
+    for (channel, a, b) in lines {
         for (pixel, (&v, &actual)) in
             zip(&**source.plane(channel), &**output.plane(channel)).enumerate()
         {
-            let expected =
-                opencompositor_kernels::grade_linear(v, a, b, f32::NEG_INFINITY, f32::INFINITY);
+            let expected = opencompositor_kernels::grade_linear(v, a, b, 0.0, f32::INFINITY);
             assert_eq!(
                 actual.to_bits(),
                 expected.to_bits(),
@@ -948,17 +954,56 @@ fn grade_takes_each_channel_through_its_line_and_shares_alpha() {
         }
     }
     assert!(Plane::ptr_eq(
-        output.plane(Channel::G),
-        source.plane(Channel::G)
-    ));
-    assert!(Plane::ptr_eq(
         output.plane(Channel::A),
         source.plane(Channel::A)
     ));
 }
 
+/// Both clamps on the identity line: what falls below 0 is 0 and what rises above 1 is 1, the
+/// infinities among them, while a NaN stays NaN and `-0` comes out `+0`, the line's
+/// `-0 + 0`. With White Clamp alone, `-∞` stays.
+#[test]
+fn grade_clamps_take_values_to_0_and_1_and_keep_nan() {
+    let evaluator = Evaluator::new();
+    let colour: Plane = vec![
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        -0.0,
+        0.5,
+        1.5,
+        -0.5,
+    ]
+    .into();
+    let source = image(7, 1, [(); 4].map(|()| colour.clone()));
+    let compute = |black: bool| {
+        let mut node = grade(&[]);
+        node.set_value("blackClamp", Value::Bool(black)).unwrap();
+        node.set_value("whiteClamp", Value::Bool(true)).unwrap();
+        let key = key(&chain([reader("a.png"), node]), 2);
+        (evaluator.compute_unstopped(&key, &[&source], &mut Vec::new())).unwrap()
+    };
+    let both = compute(true);
+    let red = both.plane(Channel::R);
+    assert!(red[0].is_nan());
+    let expected = [1.0f32, 0.0, 0.0, 0.5, 1.0, 0.0].map(f32::to_bits);
+    assert_eq!(
+        red[1..].iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        expected
+    );
+    let white = compute(false);
+    let red = white.plane(Channel::R);
+    assert!(red[0].is_nan());
+    let expected = [1.0f32, f32::NEG_INFINITY, 0.0, 0.5, 1.0, -0.5].map(f32::to_bits);
+    assert_eq!(
+        red[1..].iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        expected
+    );
+}
+
 /// Nearly equal points overflow `a` in f32, unguarded, as Nuke's do: a pixel then takes what f32
-/// arithmetic gives, an infinity of its sign, NaN at zero.
+/// arithmetic gives, an infinity of its sign or NaN at zero, before the default Black Clamp
+/// takes `-∞` to 0 and keeps the NaN.
 #[test]
 fn grade_with_nearly_equal_points_gives_what_f32_arithmetic_does() {
     let evaluator = Evaluator::new();
@@ -976,7 +1021,7 @@ fn grade_with_nearly_equal_points_gives_what_f32_arithmetic_does() {
         .compute_unstopped(&key, &[&source], &mut Vec::new())
         .unwrap();
     let red = output.plane(Channel::R);
-    assert_eq!((red[0], red[2]), (f32::INFINITY, f32::NEG_INFINITY));
+    assert_eq!((red[0], red[2]), (f32::INFINITY, 0.0));
     assert!(red[1].is_nan());
 }
 

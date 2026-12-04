@@ -538,6 +538,89 @@ fn a_set_keeps_the_type_a_colour_was_authored_as_and_a_new_one_is_color3f() {
     assert_eq!((row(&panel, "offset"), row(&panel, "gain")), (None, None));
 }
 
+const CLAMPS: &str = r#"#usda 1.0
+(
+    defaultPrim = "Comp"
+)
+
+def OcComp "Comp"
+{
+    def OcGrade "Set"
+    {
+        bool inputs:blackClamp = 0
+        bool inputs:whiteClamp = 1
+    }
+
+    def OcGrade "Whole"
+    {
+        int inputs:whiteClamp = 1
+    }
+
+    def OcGrade "Animated"
+    {
+        bool inputs:whiteClamp.timeSamples = { 1: 0, 11: 1 }
+    }
+}
+"#;
+
+/// A bool is read from a `bool` alone, an `int` refused as a colour's other roles are, and an
+/// animated one refused as animated; a new one is authored `bool`.
+#[test]
+fn a_bool_is_read_from_a_bool_alone_and_authored_as_one() {
+    let mut session = Session::from_usda(CLAMPS);
+    let set = named(&session, "Set");
+    let node = session.network().node(set).unwrap();
+    assert_eq!(
+        (
+            node.authored_value("blackClamp"),
+            node.authored_value("whiteClamp")
+        ),
+        (Some(&Value::Bool(false)), Some(&Value::Bool(true)))
+    );
+    for (name, problem_text) in [
+        ("Whole", "White Clamp is authored as int, not a bool"),
+        (
+            "Animated",
+            "White Clamp is animated, which this version cannot evaluate for a Grade",
+        ),
+    ] {
+        let id = named(&session, name);
+        assert_eq!(
+            problem(&session, id).as_deref(),
+            Some(problem_text),
+            "{name}"
+        );
+    }
+    let animated = named(&session, "Animated");
+    assert_eq!(
+        session.set_value(animated, "whiteClamp", Value::Bool(false)),
+        Err(EditError::InvalidValue {
+            node: animated,
+            parameter: "whiteClamp".to_owned(),
+            error: ValueError::Animated,
+        })
+    );
+    assert_eq!(
+        session.set_value(set, "whiteClamp", Value::Float(1.0)),
+        Err(EditError::InvalidValue {
+            node: set,
+            parameter: "whiteClamp".to_owned(),
+            error: ValueError::WrongKind,
+        })
+    );
+    let changes = session.create_node("grade", ORIGIN, None).unwrap();
+    let created = *changes.nodes.first().unwrap();
+    session
+        .set_value(created, "whiteClamp", Value::Bool(true))
+        .unwrap();
+    let text = session.root_layer_text();
+    assert_eq!(
+        text.matches("bool inputs:whiteClamp = 1").count(),
+        2,
+        "{text}"
+    );
+}
+
 #[test]
 fn a_timeline_authored_wrongly_reads_as_the_default_and_says_why() {
     let session = Session::from_usda(

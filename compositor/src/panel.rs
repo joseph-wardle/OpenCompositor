@@ -63,6 +63,7 @@ fn type_label(panel: &Panel) -> &str {
 fn row(row: &Row) -> ffi::PanelRow {
     let parameter = row.parameter;
     let mut components = <[QString; 3]>::default();
+    let mut checked = false;
     let (kind, tooltip, text, ticks, tick) = match (&parameter.kind, &row.value) {
         (ParameterKind::Float(float), value) => {
             let value = match value {
@@ -107,6 +108,14 @@ fn row(row: &Row) -> ffi::PanelRow {
             let tooltip = format!("Default: {}", color.default.map(number).join(", "));
             (RowKind::Color, tooltip, QString::default(), 0, 0)
         }
+        (ParameterKind::Bool { default }, value) => {
+            checked = match value {
+                Some(Value::Bool(on)) => *on,
+                _ => *default,
+            };
+            let tooltip = format!("Default: {}", if *default { "on" } else { "off" });
+            (RowKind::Bool, tooltip, QString::default(), 0, 0)
+        }
     };
     let (label, tooltip) = match row.authored_type {
         Some(authored) => (
@@ -125,6 +134,7 @@ fn row(row: &Row) -> ffi::PanelRow {
         tooltip: QString::from(&tooltip),
         text,
         components,
+        checked,
         ticks,
         tick,
         editable: true,
@@ -155,6 +165,7 @@ fn property_row(panel: &Panel, property: &Property) -> ffi::PanelRow {
         tooltip: QString::from(&tooltip),
         text: QString::from(&property.text),
         components: Default::default(),
+        checked: false,
         ticks: 0,
         tick: 0,
         editable: property.editor.is_some(),
@@ -184,6 +195,7 @@ fn connection_row(refused: &RefusedConnection) -> ffi::PanelRow {
         )),
         text: QString::from(&format!("→ {}: {}", targets.join(", "), refused.why)),
         components: Default::default(),
+        checked: false,
         ticks: 0,
         tick: 0,
         editable: false,
@@ -291,9 +303,10 @@ pub fn gesture(gesture: ffi::PanelGesture) {
     };
     let tick_value = |tick| match &parameter.kind {
         ParameterKind::Float(float) => Value::Float(Slider::of(float).value(tick)),
-        ParameterKind::Frame { .. } | ParameterKind::File | ParameterKind::Color(_) => {
-            unreachable!("only a float row has a slider")
-        }
+        ParameterKind::Frame { .. }
+        | ParameterKind::File
+        | ParameterKind::Color(_)
+        | ParameterKind::Bool { .. } => unreachable!("only a float row has a slider"),
     };
     let edited = match gesture.kind {
         PanelGestureKind::DragBegan => {
@@ -315,6 +328,13 @@ pub fn gesture(gesture: ffi::PanelGesture) {
         PanelGestureKind::Reset => crate::edit(|session| session.reset_value(node, parameter.name)),
         PanelGestureKind::KeyToggled => {
             crate::edit(|session| session.toggle_key(node, parameter.name))
+        }
+        // Turns the value over as stored, whatever the box shows by now.
+        PanelGestureKind::Toggled => {
+            let Some(Value::Bool(on)) = shown_value else {
+                unreachable!("a bool row shows a bool")
+            };
+            crate::edit(|session| session.set_value(node, parameter.name, Value::Bool(!on)))
         }
         PanelGestureKind::Reload => return crate::dispatch(Event::ReloadFiles(node)),
         PanelGestureKind::Browse => {
@@ -359,6 +379,7 @@ pub fn gesture(gesture: ffi::PanelGesture) {
                     .unwrap_or(f64::NAN);
                 crate::edit(|session| session.set_value(node, parameter.name, Value::Color(color)))
             }
+            ParameterKind::Bool { .. } => unreachable!("a bool row has no field"),
         },
         _ => unreachable!("handled above"),
     };
@@ -373,7 +394,10 @@ pub fn gesture(gesture: ffi::PanelGesture) {
     // short, the panel must catch up with the network.
     if matches!(
         gesture.kind,
-        PanelGestureKind::Typed | PanelGestureKind::DragEnded | PanelGestureKind::DragCancelled
+        PanelGestureKind::Typed
+            | PanelGestureKind::Toggled
+            | PanelGestureKind::DragEnded
+            | PanelGestureKind::DragCancelled
     ) {
         refresh();
     }

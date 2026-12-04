@@ -12,6 +12,7 @@ use crate::kernels::headless;
 use crate::network::{InputSlot, Node};
 use crate::nodes::NodeKind;
 use crate::nodes::pointwise::{self, ChannelMap};
+use crate::parameter::Value;
 
 /// Tests' stand-in for the device running out of memory, which lavapipe never reports: with a
 /// cap, an attempt that ends with the planes alive over it is refused, as a failed creation's
@@ -254,8 +255,8 @@ fn saturation_on_the_gpu_is_the_cpu_result_on_exact_values() {
 
 /// Grade with lines of powers of two, whose product with a power of two is exact, so that a
 /// driver splitting the fused step rounds no differently: R holds the special values, NaN
-/// among them, which the clamps keep, G and B zeros and powers of two of either sign. The
-/// default Grade maps nothing.
+/// among them, which the clamps keep, G and B zeros and powers of two of either sign. Each
+/// set of lines goes through the default Black Clamp, both clamps and neither.
 #[test]
 fn grade_on_the_gpu_is_the_cpu_result_on_exact_values() {
     let path = directory("grade").join("exact.exr");
@@ -288,8 +289,14 @@ fn grade_on_the_gpu_is_the_cpu_result_on_exact_values() {
     let mut devices = Devices::new();
     let lines = [("gain", [2.0, 0.5, 4.0]), ("offset", [0.25, -1.0, 0.0])];
     for colours in [&[][..], &lines[..]] {
-        let key = key(&chain([reader(&path), grade(colours)]), 2);
-        devices.assert_agree(&key, 0, &format!("Grade with {colours:?}"));
+        for (black, white) in [(true, false), (true, true), (false, false)] {
+            let mut node = grade(colours);
+            node.set_value("blackClamp", Value::Bool(black)).unwrap();
+            node.set_value("whiteClamp", Value::Bool(white)).unwrap();
+            let key = key(&chain([reader(&path), node]), 2);
+            let what = format!("Grade with {colours:?}, clamps {black} and {white}");
+            devices.assert_agree(&key, 0, &what);
+        }
     }
 }
 

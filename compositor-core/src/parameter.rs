@@ -36,6 +36,10 @@ pub enum ParameterKind {
     /// A sequence writes its frame number as a run of `#`; printf's `%04d` is stored so.
     File,
     Color(ColorParameter),
+    /// On or off.
+    Bool {
+        default: bool,
+    },
 }
 
 impl ParameterKind {
@@ -46,6 +50,7 @@ impl ParameterKind {
             ParameterKind::Frame { default } => default.map(Value::Float),
             ParameterKind::File => None,
             ParameterKind::Color(color) => Some(Value::Color(color.default)),
+            ParameterKind::Bool { default } => Some(Value::Bool(*default)),
         }
     }
 
@@ -94,6 +99,7 @@ pub enum Value {
     File(Arc<Path>),
     /// R, G and B.
     Color([f64; 3]),
+    Bool(bool),
 }
 
 impl PartialEq for Value {
@@ -102,7 +108,8 @@ impl PartialEq for Value {
             (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
             (Value::File(a), Value::File(b)) => a == b,
             (Value::Color(a), Value::Color(b)) => a.map(f64::to_bits) == b.map(f64::to_bits),
-            (Value::Float(_) | Value::File(_) | Value::Color(_), _) => false,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Float(_) | Value::File(_) | Value::Color(_) | Value::Bool(_), _) => false,
         }
     }
 }
@@ -116,6 +123,7 @@ impl Hash for Value {
             Value::Float(number) => number.to_bits().hash(state),
             Value::File(path) => path.hash(state),
             Value::Color(color) => color.map(f64::to_bits).hash(state),
+            Value::Bool(on) => on.hash(state),
         }
     }
 }
@@ -173,11 +181,13 @@ pub(crate) fn validate(
             }
             Value::Color(components.map(|component| component + 0.0))
         }
+        (ParameterKind::Bool { .. }, Value::Bool(on)) => Value::Bool(on),
         (
             ParameterKind::Float(_)
             | ParameterKind::Frame { .. }
             | ParameterKind::File
-            | ParameterKind::Color(_),
+            | ParameterKind::Color(_)
+            | ParameterKind::Bool { .. },
             _,
         ) => {
             return Err(ValueError::WrongKind);
@@ -275,7 +285,7 @@ impl Resolved {
     pub fn float(&self, name: &str) -> Option<f64> {
         match self.get(name)? {
             &Value::Float(value) => Some(value),
-            Value::File(_) | Value::Color(_) => None,
+            Value::File(_) | Value::Color(_) | Value::Bool(_) => None,
         }
     }
 
@@ -283,7 +293,7 @@ impl Resolved {
     pub fn file(&self, name: &str) -> Option<&Arc<Path>> {
         match self.get(name)? {
             Value::File(path) => Some(path),
-            Value::Float(_) | Value::Color(_) => None,
+            Value::Float(_) | Value::Color(_) | Value::Bool(_) => None,
         }
     }
 
@@ -291,7 +301,15 @@ impl Resolved {
     pub fn color(&self, name: &str) -> Option<[f64; 3]> {
         match self.get(name)? {
             &Value::Color(color) => Some(color),
-            Value::Float(_) | Value::File(_) => None,
+            Value::Float(_) | Value::File(_) | Value::Bool(_) => None,
+        }
+    }
+
+    /// The named value if it is on or off.
+    pub fn bool(&self, name: &str) -> Option<bool> {
+        match self.get(name)? {
+            &Value::Bool(on) => Some(on),
+            Value::Float(_) | Value::File(_) | Value::Color(_) => None,
         }
     }
 }
@@ -314,9 +332,10 @@ pub fn resolve(node: &Node, frame: f64) -> Resolved {
                     ParameterKind::Float(float) => {
                         value.clamp(*float.limits.start(), *float.limits.end())
                     }
-                    ParameterKind::Frame { .. } | ParameterKind::File | ParameterKind::Color(_) => {
-                        value
-                    }
+                    ParameterKind::Frame { .. }
+                    | ParameterKind::File
+                    | ParameterKind::Color(_)
+                    | ParameterKind::Bool { .. } => value,
                 })
             };
             let value = match node.anchored(parameter.name) {

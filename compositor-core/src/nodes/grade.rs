@@ -6,6 +6,9 @@
 //! Neither `a` nor `b` is guarded: nearly equal points overflow `a` in f32, and `Gain − Lift`
 //! can overflow f64, `b` then NaN, so that pixels take what f32 arithmetic gives, as Nuke's do.
 //!
+//! Black Clamp, on by default as in Nuke, then takes what falls below 0 to 0, and White Clamp
+//! what rises above 1 to 1.
+//!
 //! On premultiplied pixels only the scaling controls, Whitepoint, Gain and Multiply, give what
 //! they give on straight ones, while Blackpoint, Lift and Offset stay 0; otherwise the artist
 //! wraps Grade in Unpremult and Premult.
@@ -43,6 +46,16 @@ pub(super) const NODE_TYPE: NodeType = NodeType {
         color("gain", "Gain", 1.0),
         color("multiply", "Multiply", 1.0),
         color("offset", "Offset", 0.0),
+        Parameter {
+            name: "blackClamp",
+            label: "Black Clamp",
+            kind: ParameterKind::Bool { default: true },
+        },
+        Parameter {
+            name: "whiteClamp",
+            label: "White Clamp",
+            kind: ParameterKind::Bool { default: false },
+        },
     ],
     inputs: &[NodeInput {
         name: "source",
@@ -54,9 +67,10 @@ pub(super) const NODE_TYPE: NodeType = NodeType {
     makes: Makes::AsInputs,
 };
 
-/// R, G and B each through its line, `a` and `b` computed here in f64, on the host, so that
-/// both devices agree on them; alpha is the source's. A channel whose line is the identity as
-/// rounded to f32 has no map, so that its plane is its source's.
+/// R, G and B each through its line and the clamps, `a` and `b` computed here in f64, on the
+/// host, so that both devices agree on them; alpha is the source's. A channel whose line is the
+/// identity as rounded to f32, with both clamps off, has no map, so that its plane is its
+/// source's.
 pub(crate) fn maps(values: &Resolved) -> Vec<ChannelMap<GradeLinear, 1, 1>> {
     let color = |name| values.color(name).expect("each colour has a default");
     let [blackpoint, whitepoint, lift, gain, multiply, offset] = [
@@ -68,6 +82,17 @@ pub(crate) fn maps(values: &Resolved) -> Vec<ChannelMap<GradeLinear, 1, 1>> {
         "offset",
     ]
     .map(color);
+    let clamp = |name| values.bool(name).expect("each clamp has a default");
+    let low = if clamp("blackClamp") {
+        0.0
+    } else {
+        f32::NEG_INFINITY
+    };
+    let high = if clamp("whiteClamp") {
+        1.0
+    } else {
+        f32::INFINITY
+    };
     let colour = [Channel::R, Channel::G, Channel::B];
     (colour.into_iter().enumerate())
         .filter_map(|(n, channel)| {
@@ -80,10 +105,16 @@ pub(crate) fn maps(values: &Resolved) -> Vec<ChannelMap<GradeLinear, 1, 1>> {
             let op = GradeLinear {
                 a: a as f32,
                 b: b as f32,
-                low: f32::NEG_INFINITY,
-                high: f32::INFINITY,
+                low,
+                high,
             };
-            let identity = op.a == 1.0 && op.b == 0.0;
+            let identity = op
+                == GradeLinear {
+                    a: 1.0,
+                    b: 0.0,
+                    low: f32::NEG_INFINITY,
+                    high: f32::INFINITY,
+                };
             (!identity).then_some(ChannelMap {
                 op,
                 reads: [channel],

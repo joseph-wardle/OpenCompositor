@@ -33,6 +33,7 @@ enum class RowKeys : uint8_t;
 struct TimebarData;
 struct TimebarGesture;
 enum class TimebarGestureKind : uint8_t;
+class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLineEdit;
@@ -67,6 +68,8 @@ class ParameterPanel : public QWidget {
         QLineEdit *field;
         // A colour's R, G and B; null for every other row.
         std::array<QLineEdit *, 3> components;
+        // A bool's box; null for every other row.
+        QCheckBox *check;
         // Null for a file.
         QSlider *slider;
         // Null for a row that never takes keys; hidden while it takes none.
