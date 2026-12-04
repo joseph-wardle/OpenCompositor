@@ -20,6 +20,7 @@ pub mod exposure;
 pub mod gpu;
 pub mod grade;
 pub mod merge;
+mod power;
 pub mod premult;
 pub mod primitives;
 pub mod saturation;
@@ -29,6 +30,7 @@ pub use blur::{BoxPass, BoxSum};
 pub use exposure::{Exposure, exposure};
 pub use grade::{GradeLinear, grade_linear};
 pub use merge::{Merge, mix, over};
+pub use power::power;
 pub use premult::{Premult, premult};
 pub use primitives::{
     Axis, DIRECT_T, Fold, FoldParams, LineParams, LineReduce, Map, MapParams, MapPlaces, Params,
@@ -50,6 +52,21 @@ pub fn mul_add(a: f32, b: f32, c: f32) -> f32 {
     #[cfg(not(target_arch = "spirv"))]
     {
         a.mul_add(b, c)
+    }
+}
+
+/// `v` rounded to a whole number, a tie to the even one: std's `round_ties_even` on the host,
+/// and on SPIR-V libm's `rintf`, which rust-gpu lowers to the GLSL `RoundEven` instruction.
+/// Exact on both devices.
+#[inline(always)]
+pub(crate) fn round_even(v: f32) -> f32 {
+    #[cfg(target_arch = "spirv")]
+    {
+        libm::rintf(v)
+    }
+    #[cfg(not(target_arch = "spirv"))]
+    {
+        v.round_ties_even()
     }
 }
 
