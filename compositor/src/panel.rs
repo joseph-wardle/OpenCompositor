@@ -235,6 +235,16 @@ fn is_grey(color: [f64; 3]) -> bool {
     r == g && g == b
 }
 
+/// `steps` tens to the power `exponent`, the nearest double to that decimal.
+fn decimal(steps: f64, exponent: i32) -> f64 {
+    match exponent {
+        // Dividing by an exact power of ten rounds once, where multiplying by an inexact step
+        // would not.
+        exponent if exponent < 0 => steps / 10f64.powi(-exponent),
+        exponent => steps * 10f64.powi(exponent),
+    }
+}
+
 /// A slider's positions: its range in steps of the power of ten nearest a thousandth of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Slider {
@@ -259,15 +269,30 @@ impl Slider {
         }
     }
 
-    /// The position's value, the nearest double to its decimal.
+    /// The position's value.
     fn value(self, tick: i32) -> f64 {
-        let steps = (self.start + i64::from(tick)) as f64;
-        match self.exponent {
-            // Dividing by an exact power of ten rounds once, where multiplying by an inexact
-            // step would not.
-            exponent if exponent < 0 => steps / 10f64.powi(-exponent),
-            exponent => steps * 10f64.powi(exponent),
-        }
+        decimal((self.start + i64::from(tick)) as f64, self.exponent)
+    }
+
+    /// Where a field drag of `pixels` takes `value`, each pixel a step ten to the power `shift`
+    /// times the slider's: on that step's decimal grid, a value off it snapping on in the drag's
+    /// direction, and within the limits.
+    fn dragged(self, value: f64, limits: &RangeInclusive<f64>, pixels: i32, shift: i32) -> f64 {
+        let exponent = self.exponent + shift;
+        let steps = match exponent {
+            exponent if exponent < 0 => value * 10f64.powi(-exponent),
+            exponent => value / 10f64.powi(exponent),
+        };
+        let nearest = steps.round();
+        let from = if decimal(nearest, exponent) == value {
+            nearest
+        } else if pixels > 0 {
+            steps.floor()
+        } else {
+            steps.ceil()
+        };
+        // Beyond the finite range the steps are infinite, which the clamp brings back.
+        decimal(from + f64::from(pixels), exponent).clamp(*limits.start(), *limits.end())
     }
 
     /// The position nearest the value, at the ends beyond them.
@@ -330,6 +355,25 @@ pub fn gesture(gesture: ffi::PanelGesture) {
             unreachable!("only a float or colour row has a slider")
         }
     };
+    // The field's pixels added to the value as stored, not as the field shows it, so that the
+    // row holds no drag of its own.
+    let field_drag_value = || match (&parameter.kind, &shown_value) {
+        (ParameterKind::Float(float), Some(Value::Float(value))) => Value::Float(
+            Slider::of(&float.slider).dragged(*value, &float.limits, gesture.pixels, gesture.shift),
+        ),
+        (ParameterKind::Color(color), Some(Value::Color(value))) => {
+            let mut value = *value;
+            let component = &mut value[gesture.component as usize];
+            *component = Slider::of(&color.slider).dragged(
+                *component,
+                &color.limits,
+                gesture.pixels,
+                gesture.shift,
+            );
+            Value::Color(value)
+        }
+        _ => unreachable!("only a float or colour field is dragged, and shows its value"),
+    };
     let edited = match gesture.kind {
         PanelGestureKind::DragBegan => {
             let value = tick_value(gesture.tick);
@@ -340,6 +384,17 @@ pub fn gesture(gesture: ffi::PanelGesture) {
         }
         PanelGestureKind::Dragged => {
             let value = tick_value(gesture.tick);
+            crate::edit(|session| session.edit_value(parameter.name, value))
+        }
+        PanelGestureKind::FieldDragBegan => {
+            let value = field_drag_value();
+            crate::edit(|session| {
+                session.begin_edit(node, parameter.label)?;
+                session.edit_value(parameter.name, value)
+            })
+        }
+        PanelGestureKind::FieldDragged => {
+            let value = field_drag_value();
             crate::edit(|session| session.edit_value(parameter.name, value))
         }
         PanelGestureKind::DragEnded => {
@@ -525,6 +580,8 @@ fn numbers(limits: &RangeInclusive<f64>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use opencompositor_core::node_kinds;
+
     use super::*;
 
     #[test]
@@ -560,5 +617,64 @@ mod tests {
         let gamma = Slider::of(&(0.2..=5.0));
         assert_eq!((gamma.exponent, gamma.ticks), (-2, 480));
         assert_eq!((gamma.value(80), gamma.tick(1.0)), (1.0, 80));
+    }
+
+    /// A field drag of Exposure's Stops, whose slider steps by hundredths, within ±100.
+    fn drag_stops(value: f64, pixels: i32, shift: i32) -> f64 {
+        Slider::of(&(-6.0..=6.0)).dragged(value, &(-100.0..=100.0), pixels, shift)
+    }
+
+    #[test]
+    fn a_field_drag_steps_by_the_sliders_step_shifted_on_its_decimal_grid() {
+        assert_eq!(
+            [(3, 0), (3, 1), (3, -1), (-200, 0)]
+                .map(|(pixels, shift)| drag_stops(1.5, pixels, shift)),
+            [1.53, 1.8, 1.503, -0.5]
+        );
+        // Pixel by pixel, each value lands on the grid, adding up no error.
+        let walked = (0..70).fold(0.0, |value, _| drag_stops(value, 1, -1));
+        assert_eq!(walked, 0.07);
+    }
+
+    #[test]
+    fn a_field_drag_snaps_a_value_off_the_grid_on_in_its_direction() {
+        assert_eq!(
+            [(1, 0), (2, 0), (-1, 0), (1, 1)]
+                .map(|(pixels, shift)| drag_stops(0.555, pixels, shift)),
+            [0.56, 0.57, 0.55, 0.6]
+        );
+    }
+
+    #[test]
+    fn a_field_drag_stops_at_the_limits() {
+        assert_eq!(
+            [drag_stops(99.99, 5, 0), drag_stops(-99.0, -10, 1)],
+            [100.0, -100.0]
+        );
+        // Grade's Gain, whose limits are the finite range: the steps there are infinite.
+        let (gain, any) = (Slider::of(&(0.0..=4.0)), -f64::MAX..=f64::MAX);
+        assert_eq!(gain.dragged(f64::MAX, &any, 1, 0), f64::MAX);
+        assert_eq!(gain.dragged(-f64::MAX, &any, -1, -1), -f64::MAX);
+        assert_eq!(gain.dragged(f64::MAX, &any, -1, 1), f64::MAX);
+    }
+
+    #[test]
+    fn ctrl_drags_no_finer_than_the_four_decimals_a_field_shows() {
+        for kind in node_kinds() {
+            for parameter in kind.node_type().parameters {
+                let slider = match &parameter.kind {
+                    ParameterKind::Float(float) => &float.slider,
+                    ParameterKind::Color(color) => &color.slider,
+                    ParameterKind::Frame { .. }
+                    | ParameterKind::File
+                    | ParameterKind::Bool { .. } => {
+                        continue;
+                    }
+                };
+                // Ten to this power.
+                let ctrl_step = Slider::of(slider).exponent - 1;
+                assert!(ctrl_step >= -4, "{}", parameter.name);
+            }
+        }
     }
 }

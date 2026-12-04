@@ -95,7 +95,8 @@ class ParameterPanel : public QWidget {
     // Adds Reset to Default to the menu and pops it up, deleting it once closed.
     void popup_reset_menu(const QString &name, QMenu *menu, const QPoint &at);
     void send(PanelGestureKind kind, const QString &parameter, int tick = 0,
-              const QString &text = QString(), int component = 0);
+              const QString &text = QString(), int component = 0, int pixels = 0,
+              int shift = 0);
 
     rust::Fn<void(PanelGesture)> gestures;
     bool refreshing = false;

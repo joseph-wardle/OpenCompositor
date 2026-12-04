@@ -232,8 +232,12 @@ pub mod ffi {
         tick: i32,
         /// What was typed, into a field of either kind or the name.
         text: QString,
-        /// Which of a colour's fields was typed into: R 0, G 1, B 2.
+        /// Which of a colour's fields was typed into or dragged: R 0, G 1, B 2.
         component: i32,
+        /// For a field drag, the pixels across since the last move, and the power of ten each
+        /// pixel's step is shifted by: 1 with Shift, −1 with Ctrl.
+        pixels: i32,
+        shift: i32,
     }
 
     #[derive(Debug)]
@@ -243,6 +247,10 @@ pub mod ffi {
         Dragged,
         DragEnded,
         DragCancelled,
+        /// A number field dragged across from its first pixel, which begins the edit, as
+        /// DragBegan does; the slider's DragEnded and DragCancelled end it.
+        FieldDragBegan,
+        FieldDragged,
         Typed,
         Reset,
         Browse,

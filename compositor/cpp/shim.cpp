@@ -757,8 +757,45 @@ class AbsoluteSetStyle : public QProxyStyle {
     }
 };
 
+// The keyboard during a drag of the widget, where Escape cancels and no other key acts. The
+// window's key filter takes Escape unless something grabs the keyboard. Qt matches shortcuts
+// before a grab redirects the key, so the drag also claims every shortcut, which would otherwise
+// act mid-drag, as R opening a modal dialog the grab leaves deaf to keys. Filtering the
+// application comes before the panel's filter on its fields.
+class DragKeys : public QObject {
+  public:
+    DragKeys(QWidget *widget, std::function<void()> escaped)
+        : QObject(widget), widget(widget), escaped(std::move(escaped)) {}
+    void take() {
+        widget->grabKeyboard();
+        qApp->installEventFilter(this);
+    }
+    void release() {
+        widget->releaseKeyboard();
+        qApp->removeEventFilter(this);
+    }
+
+  protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (event->type() == QEvent::ShortcutOverride) {
+            event->accept();
+            return true;
+        }
+        bool key = event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease;
+        if (!key || watched != widget) return false;
+        if (event->type() == QEvent::KeyPress &&
+            static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape)
+            escaped();
+        return true;
+    }
+
+  private:
+    QWidget *widget;
+    std::function<void()> escaped;
+};
+
 // A slider edited only by dragging: a press anywhere starts the drag, Escape during it cancels,
-// Ctrl+click resets, and keys and the wheel pass to the panel. During a drag no shortcut fires.
+// Ctrl+click resets, and the wheel passes to the panel. During a drag no shortcut fires.
 class ParameterSlider : public QSlider {
   public:
     explicit ParameterSlider(QWidget *parent) : QSlider(Qt::Horizontal, parent) {
@@ -793,7 +830,7 @@ class ParameterSlider : public QSlider {
             return;
         }
         QSlider::mousePressEvent(event);
-        if (isSliderDown()) take_keys();
+        if (isSliderDown()) keys->take();
     }
     void mouseMoveEvent(QMouseEvent *event) override {
         // After a cancel the button is still held, and the handle stays put.
@@ -805,46 +842,111 @@ class ParameterSlider : public QSlider {
     }
     void mouseReleaseEvent(QMouseEvent *event) override {
         QSlider::mouseReleaseEvent(event);
-        if (!isSliderDown()) release_keys();
-    }
-    void keyPressEvent(QKeyEvent *event) override {
-        if (event->key() == Qt::Key_Escape && isSliderDown()) {
-            {
-                // Not released: the drag ends without its step.
-                QSignalBlocker blocker(this);
-                setSliderDown(false);
-            }
-            release_keys();
-            cancelled();
-            return;
-        }
-        event->ignore();
+        if (!isSliderDown()) keys->release();
     }
     void wheelEvent(QWheelEvent *event) override { event->ignore(); }
-    bool eventFilter(QObject *, QEvent *event) override {
-        if (event->type() != QEvent::ShortcutOverride) return false;
-        event->accept();
-        return true;
-    }
 
   private:
-    // The window's key filter takes Escape unless something grabs the keyboard. Qt matches
-    // shortcuts before a grab redirects the key, so the slider also claims every shortcut, which
-    // would otherwise act mid-drag, as R opening a modal dialog the grab leaves deaf to keys.
-    void take_keys() {
-        grabKeyboard();
-        qApp->installEventFilter(this);
-    }
-    void release_keys() {
-        releaseKeyboard();
-        qApp->removeEventFilter(this);
-    }
+    DragKeys *keys = new DragKeys(this, [this] {
+        {
+            // Not released: the drag ends without its step.
+            QSignalBlocker blocker(this);
+            setSliderDown(false);
+        }
+        keys->release();
+        cancelled();
+    });
     std::pair<QRect, QRect> rects() {
         QStyleOptionSlider option;
         initStyleOption(&option);
         return {style()->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderGroove, this),
                 style()->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderHandle, this)};
     }
+};
+
+// A number's field, also dragged across as in Nuke: by a middle drag, or Alt with a left drag
+// for tablets, from the first pixel moved. Each move sends its pixels and the step's shift, Ctrl
+// winning over Shift. A press that never moves stays the field's, a middle click still pasting.
+// Escape cancels the drag, and no other key acts during it.
+class NumberField : public QLineEdit {
+  public:
+    // The first pixels moved, which begin the drag, and each move's after.
+    std::function<void(int pixels, int shift)> drag_began;
+    std::function<void(int pixels, int shift)> dragged;
+    std::function<void()> drag_ended;
+    std::function<void()> drag_cancelled;
+
+  protected:
+    void focusInEvent(QFocusEvent *event) override {
+        // Focus by the mouse comes before its press.
+        focused_by_press = event->reason() == Qt::MouseFocusReason;
+        QLineEdit::focusInEvent(event);
+    }
+    void mousePressEvent(QMouseEvent *event) override {
+        bool took_focus = std::exchange(focused_by_press, false);
+        bool drags = event->button() == Qt::MiddleButton ||
+                     (event->button() == Qt::LeftButton && event->modifiers() & Qt::AltModifier);
+        if (button == Qt::NoButton && drags) {
+            button = event->button();
+            gives_focus_back = took_focus;
+            last = qRound(event->position().x());
+        }
+        QLineEdit::mousePressEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if (button == Qt::NoButton) return QLineEdit::mouseMoveEvent(event);
+        // Not the field's, which would select; after Escape, with the button still held,
+        // nothing.
+        if (state == State::Cancelled) return;
+        int x = qRound(event->position().x());
+        int pixels = x - std::exchange(last, x);
+        if (pixels == 0) return;
+        int shift = event->modifiers() & Qt::ControlModifier ? -1
+                    : event->modifiers() & Qt::ShiftModifier ? 1
+                                                             : 0;
+        if (state == State::Dragging) return dragged(pixels, shift);
+        state = State::Dragging;
+        setCursor(Qt::SizeHorCursor);
+        keys->take();
+        if (gives_focus_back) clearFocus();
+        drag_began(pixels, shift);
+    }
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if (button == Qt::NoButton || event->button() != button)
+            return QLineEdit::mouseReleaseEvent(event);
+        button = Qt::NoButton;
+        // A release after movement is the drag's, which would otherwise paste.
+        switch (std::exchange(state, State::Still)) {
+        case State::Still:
+            return QLineEdit::mouseReleaseEvent(event);
+        case State::Dragging:
+            end();
+            return drag_ended();
+        case State::Cancelled:
+            return;
+        }
+    }
+
+  private:
+    // Still: not pressed to drag, or not yet moved.
+    enum class State { Still, Dragging, Cancelled };
+    void end() {
+        unsetCursor();
+        keys->release();
+    }
+
+    // The button pressed to drag, or none.
+    Qt::MouseButton button = Qt::NoButton;
+    State state = State::Still;
+    bool focused_by_press = false;
+    bool gives_focus_back = false;
+    // Where the pointer was across the field, in whole pixels.
+    int last = 0;
+    DragKeys *keys = new DragKeys(this, [this] {
+        state = State::Cancelled;
+        end();
+        drag_cancelled();
+    });
 };
 
 // Sets refreshing for as long as it lives.
@@ -968,8 +1070,7 @@ void ParameterPanel::rebuild(const PanelData &data) {
             popup_reset_menu(name, new QMenu(this), label->mapToGlobal(at));
         });
         // A field of the row, whose text is sent once the artist has changed it.
-        auto new_field = [=, this](std::function<void()> committed) {
-            auto *field = new QLineEdit;
+        auto new_field = [=, this](QLineEdit *field, std::function<void()> committed) {
             field->installEventFilter(this);
             field->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(field, &QLineEdit::customContextMenuRequested, this,
@@ -979,6 +1080,20 @@ void ParameterPanel::rebuild(const PanelData &data) {
                     });
             connect(field, &QLineEdit::editingFinished, this, committed);
             return field;
+        };
+        // A number's field, which a drag also edits: for a colour, R's, G's or B's.
+        auto new_number_field = [=, this](int component, std::function<void()> committed) {
+            auto *field = new NumberField;
+            field->drag_began = [=, this](int pixels, int shift) {
+                send(PanelGestureKind::FieldDragBegan, name, 0, QString(), component, pixels,
+                     shift);
+            };
+            field->dragged = [=, this](int pixels, int shift) {
+                send(PanelGestureKind::FieldDragged, name, 0, QString(), component, pixels, shift);
+            };
+            field->drag_ended = [=, this] { send(PanelGestureKind::DragEnded, name); };
+            field->drag_cancelled = [=, this] { send(PanelGestureKind::DragCancelled, name); };
+            return new_field(field, committed);
         };
         // The row's slider, whose drag is one step.
         auto new_slider = [=, this, ticks = data.ticks] {
@@ -997,8 +1112,10 @@ void ParameterPanel::rebuild(const PanelData &data) {
         QLineEdit *field = nullptr;
         std::array<QLineEdit *, 3> components{};
         QCheckBox *check = nullptr;
-        if (data.kind != RowKind::Color && data.kind != RowKind::Bool)
-            field = new_field([=, this] { committed(name); });
+        if (data.kind == RowKind::Float)
+            field = new_number_field(0, [=, this] { committed(name); });
+        else if (data.kind != RowKind::Color && data.kind != RowKind::Bool)
+            field = new_field(new QLineEdit, [=, this] { committed(name); });
         grid->addWidget(label, index, 0);
         QSlider *row_slider = nullptr;
         QToolButton *row_key = nullptr;
@@ -1011,7 +1128,7 @@ void ParameterPanel::rebuild(const PanelData &data) {
             auto *box = new QHBoxLayout;
             const char *names[3] = {"R", "G", "B"};
             for (int i = 0; i < 3; ++i) {
-                components[i] = new_field([=, this] { committed_component(name, i); });
+                components[i] = new_number_field(i, [=, this] { committed_component(name, i); });
                 components[i]->setFixedWidth(
                     components[i]->fontMetrics().horizontalAdvance(QStringLiteral("-000.0000")) +
                     12);
@@ -1200,9 +1317,9 @@ void ParameterPanel::popup_reset_menu(const QString &name, QMenu *menu, const QP
 }
 
 void ParameterPanel::send(PanelGestureKind kind, const QString &parameter, int tick,
-                          const QString &text, int component) {
+                          const QString &text, int component, int pixels, int shift) {
     if (refreshing) return;
-    gestures(PanelGesture{kind, parameter, tick, text, component});
+    gestures(PanelGesture{kind, parameter, tick, text, component, pixels, shift});
 }
 
 ParameterPanel *new_parameter_panel(QMainWindow *window, QMenu *menu, QDockWidget *viewer,
