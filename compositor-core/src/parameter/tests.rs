@@ -182,6 +182,39 @@ fn values_are_equal_when_their_bits_are() {
     assert_eq!(Value::Float(0.5), Value::Float(0.5));
     assert_eq!(hash(&Value::Float(0.5)), hash(&Value::Float(0.5)));
     assert_ne!(Value::Float(0.5), Value::File(Path::new("a.exr").into()));
+
+    // A colour, component by component.
+    let colour = Value::Color([0.5, f64::NAN, 2.0]);
+    assert_eq!(colour, colour.clone());
+    assert_eq!(hash(&colour), hash(&colour.clone()));
+    assert_ne!(
+        Value::Color([-0.0, 1.0, 1.0]),
+        Value::Color([0.0, 1.0, 1.0])
+    );
+    assert_ne!(Value::Color([0.5; 3]), Value::Float(0.5));
+}
+
+#[test]
+fn a_colour_is_finite_within_its_limits_and_stores_negative_zero_as_zero() {
+    let mut node = Node::new(NodeKind::Grade, "Grade", Point { x: 0.0, y: 0.0 });
+    assert_eq!(resolve(&node, 1.0).color("gain"), Some([1.0, 1.0, 1.0]));
+    for refused in [[f64::NAN, 0.0, 0.0], [0.0, 0.0, f64::INFINITY]] {
+        assert_eq!(
+            node.set_value("gain", Value::Color(refused)),
+            Err(ValueError::NotFinite)
+        );
+    }
+    assert_eq!(
+        node.set_value("gain", Value::Float(1.0)),
+        Err(ValueError::WrongKind)
+    );
+    node.set_value("gain", Value::Color([-0.0, f64::MAX, -f64::MAX]))
+        .unwrap();
+    let stored = resolve(&node, 1.0).color("gain").unwrap();
+    assert_eq!(
+        stored.map(f64::to_bits),
+        [0.0, f64::MAX, -f64::MAX].map(f64::to_bits)
+    );
 }
 
 #[test]

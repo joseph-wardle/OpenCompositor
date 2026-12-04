@@ -8,10 +8,10 @@ use openusd::usd::Attribute;
 use openusd::vt;
 
 use super::{EditError, Session};
-use crate::author::{NumberType, OUTPUT, POSITION};
+use crate::author::{AuthoredType, ColorType, NumberType, OUTPUT, POSITION};
 use crate::compile::{input_slot, is_animated};
 use crate::network::{Changes, NodeId};
-use crate::parameter::describe;
+use crate::parameter::{Parameter, ParameterKind, describe};
 
 /// A property of a node's prim that is neither one of its parameters or inputs nor one the app
 /// writes itself.
@@ -224,15 +224,31 @@ impl Session {
         )
     }
 
-    /// A parameter's number type as authored, if other than `double`.
-    pub(crate) fn number_type(&self, id: NodeId, parameter: &str) -> Option<&'static str> {
+    /// A parameter's type as authored, if other than its kind's own, `double` for a number and
+    /// `color3f` for a colour.
+    pub(crate) fn authored_type(&self, id: NodeId, parameter: &Parameter) -> Option<&'static str> {
         let path = self
             .path(id)
-            .append_property(format!("inputs:{parameter}"))
+            .append_property(format!("inputs:{}", parameter.name))
             .ok()?;
-        match NumberType::of(&self.stage, &path)? {
-            NumberType::Double => None,
-            number => Some(number.name()),
+        let authored = AuthoredType::of(&self.stage, &path)?;
+        match (&parameter.kind, authored) {
+            (
+                ParameterKind::Float(_) | ParameterKind::Frame { .. },
+                AuthoredType::Number(NumberType::Double),
+            )
+            | (ParameterKind::Color(_), AuthoredType::Color(ColorType::Float)) => None,
+            (
+                ParameterKind::Float(_) | ParameterKind::Frame { .. },
+                AuthoredType::Number(number),
+            ) => Some(number.name()),
+            (ParameterKind::Color(_), AuthoredType::Color(color)) => Some(color.name()),
+            // A type of another kind is refused when the stage is read.
+            (
+                ParameterKind::Float(_) | ParameterKind::Frame { .. } | ParameterKind::Color(_),
+                _,
+            )
+            | (ParameterKind::File, _) => None,
         }
     }
 

@@ -48,7 +48,7 @@ fn nodes(session: &Session) -> Vec<(String, String)> {
 fn authored_file(session: &Session, id: NodeId) -> Option<PathBuf> {
     match session.network().node(id)?.authored_value("file")? {
         Value::File(path) => Some(path.to_path_buf()),
-        Value::Float(_) => None,
+        Value::Float(_) | Value::Color(_) => None,
     }
 }
 

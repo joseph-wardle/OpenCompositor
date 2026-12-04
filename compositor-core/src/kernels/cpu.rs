@@ -332,7 +332,7 @@ fn fold_samples<F: Fold<G, O>, const G: usize, const O: usize>(
 
 #[cfg(test)]
 mod tests {
-    use opencompositor_kernels::{Exposure, Merge, Premult, Saturation, Unpremult};
+    use opencompositor_kernels::{Exposure, GradeLinear, Merge, Premult, Saturation, Unpremult};
 
     use super::*;
 
@@ -398,6 +398,50 @@ mod tests {
                         d.to_bits(),
                         expected.to_bits(),
                         "{level:?}, {len} samples: sample {i} ({s:e}) by {gain:e} gave {d:e}, \
+                         not {expected:e}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Grade's line and clamps through the map, one span of every length, against the kernel
+    /// crate's function bit for bit.
+    fn grade_matches_the_kernel_crate(level: Level) {
+        let unwritten = f32::from_bits(0x7f80_0001);
+        let inf = f32::INFINITY;
+        let ops = [
+            GradeLinear {
+                a: 2.0,
+                b: 0.5,
+                low: -inf,
+                high: inf,
+            },
+            GradeLinear {
+                a: 1.25,
+                b: -0.1,
+                low: 0.0,
+                high: 1.0,
+            },
+            GradeLinear {
+                a: -1.0,
+                b: 1.0,
+                low: 0.0,
+                high: inf,
+            },
+        ];
+        for len in (0..=70).chain([255, 1000, 4097]) {
+            let src = samples(len);
+            for op in ops {
+                let mut dst = vec![unwritten; len];
+                map_span(level, &op, [&src], [&mut dst]);
+                for (i, (&s, &d)) in src.iter().zip(&dst).enumerate() {
+                    let expected =
+                        opencompositor_kernels::grade_linear(s, op.a, op.b, op.low, op.high);
+                    assert_eq!(
+                        d.to_bits(),
+                        expected.to_bits(),
+                        "{level:?}, {len} samples: sample {i} ({s:e}) through {op:?} gave {d:e}, \
                          not {expected:e}"
                     );
                 }
@@ -533,6 +577,7 @@ mod tests {
         by_alpha_matches_the_kernel_crate(level, &Premult, opencompositor_kernels::premult);
         by_alpha_matches_the_kernel_crate(level, &Unpremult, opencompositor_kernels::unpremult);
         saturation_matches_the_kernel_crate(level);
+        grade_matches_the_kernel_crate(level);
         merge_matches_the_kernel_crate(level);
     }
 
@@ -545,6 +590,7 @@ mod tests {
             by_alpha_matches_the_kernel_crate(level, &Premult, opencompositor_kernels::premult);
             by_alpha_matches_the_kernel_crate(level, &Unpremult, opencompositor_kernels::unpremult);
             saturation_matches_the_kernel_crate(level);
+            grade_matches_the_kernel_crate(level);
             merge_matches_the_kernel_crate(level);
         }
     }
@@ -558,6 +604,7 @@ mod tests {
             by_alpha_matches_the_kernel_crate(level, &Premult, opencompositor_kernels::premult);
             by_alpha_matches_the_kernel_crate(level, &Unpremult, opencompositor_kernels::unpremult);
             saturation_matches_the_kernel_crate(level);
+            grade_matches_the_kernel_crate(level);
             merge_matches_the_kernel_crate(level);
         }
     }

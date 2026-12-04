@@ -1,6 +1,7 @@
 //! The parameter panel's dock: the app's [`Panel`] sent to the shim's `ParameterPanel`, and the
 //! gestures it sends back made into session edits.
 
+use std::ops::RangeInclusive;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -61,6 +62,7 @@ fn type_label(panel: &Panel) -> &str {
 
 fn row(row: &Row) -> ffi::PanelRow {
     let parameter = row.parameter;
+    let mut components = <[QString; 3]>::default();
     let (kind, tooltip, text, ticks, tick) = match (&parameter.kind, &row.value) {
         (ParameterKind::Float(float), value) => {
             let value = match value {
@@ -96,11 +98,20 @@ fn row(row: &Row) -> ffi::PanelRow {
             0,
         ),
         (ParameterKind::File, _) => (RowKind::File, String::new(), QString::default(), 0, 0),
+        (ParameterKind::Color(color), value) => {
+            let value = match value {
+                Some(Value::Color(value)) => *value,
+                _ => color.default,
+            };
+            components = value.map(|component| QString::from(&number(component)));
+            let tooltip = format!("Default: {}", color.default.map(number).join(", "));
+            (RowKind::Color, tooltip, QString::default(), 0, 0)
+        }
     };
-    let (label, tooltip) = match row.number {
-        Some(number) => (
-            format!("{} ({number})", parameter.label),
-            format!("{tooltip}\nAuthored as {number}, and set so")
+    let (label, tooltip) = match row.authored_type {
+        Some(authored) => (
+            format!("{} ({authored})", parameter.label),
+            format!("{tooltip}\nAuthored as {authored}, and set so")
                 .trim()
                 .to_owned(),
         ),
@@ -113,6 +124,7 @@ fn row(row: &Row) -> ffi::PanelRow {
         authored: row.state == ValueState::Authored,
         tooltip: QString::from(&tooltip),
         text,
+        components,
         ticks,
         tick,
         editable: true,
@@ -142,6 +154,7 @@ fn property_row(panel: &Panel, property: &Property) -> ffi::PanelRow {
         authored: property.removable,
         tooltip: QString::from(&tooltip),
         text: QString::from(&property.text),
+        components: Default::default(),
         ticks: 0,
         tick: 0,
         editable: property.editor.is_some(),
@@ -170,6 +183,7 @@ fn connection_row(refused: &RefusedConnection) -> ffi::PanelRow {
             refused.why
         )),
         text: QString::from(&format!("→ {}: {}", targets.join(", "), refused.why)),
+        components: Default::default(),
         ticks: 0,
         tick: 0,
         editable: false,
@@ -270,14 +284,14 @@ pub fn gesture(gesture: ffi::PanelGesture) {
     let shown = crate::read_app(|app| {
         let panel = app.panel()?;
         let row = panel.rows.iter().find(|row| row.parameter.name == name)?;
-        Some((panel.node, row.parameter))
+        Some((panel.node, row.parameter, row.value.clone()))
     });
-    let Some((node, parameter)) = shown else {
+    let Some((node, parameter, shown_value)) = shown else {
         return;
     };
     let tick_value = |tick| match &parameter.kind {
         ParameterKind::Float(float) => Value::Float(Slider::of(float).value(tick)),
-        ParameterKind::Frame { .. } | ParameterKind::File => {
+        ParameterKind::Frame { .. } | ParameterKind::File | ParameterKind::Color(_) => {
             unreachable!("only a float row has a slider")
         }
     };
@@ -331,6 +345,19 @@ pub fn gesture(gesture: ffi::PanelGesture) {
             ParameterKind::File => {
                 let path: Arc<Path> = crate::path(&gesture.text).into();
                 crate::edit(|session| session.set_value(node, parameter.name, Value::File(path)))
+            }
+            // One field sets the whole colour, the other two as stored, not as their text shows
+            // them.
+            ParameterKind::Color(_) => {
+                let Some(Value::Color(mut color)) = shown_value else {
+                    unreachable!("a colour row shows a colour")
+                };
+                // Text that is no number, or none, goes in as NaN, which the session refuses.
+                color[gesture.component as usize] = String::from(&gesture.text)
+                    .trim()
+                    .parse()
+                    .unwrap_or(f64::NAN);
+                crate::edit(|session| session.set_value(node, parameter.name, Value::Color(color)))
             }
         },
         _ => unreachable!("handled above"),
@@ -419,11 +446,13 @@ fn rename(name: &str) {
 /// Why the panel refused an edit. A typed number the parameter cannot take names its limits.
 fn refusal(parameter: &Parameter, error: &EditError) -> String {
     match (&parameter.kind, error) {
-        (ParameterKind::Float(float), EditError::InvalidValue { .. }) => format!(
-            "{} takes numbers from {} to {}",
+        (ParameterKind::Float(float), EditError::InvalidValue { .. }) => {
+            format!("{} takes {}", parameter.label, numbers(&float.limits))
+        }
+        (ParameterKind::Color(color), EditError::InvalidValue { .. }) => format!(
+            "{} takes {} in each of R, G and B",
             parameter.label,
-            number(*float.limits.start()),
-            number(*float.limits.end())
+            numbers(&color.limits)
         ),
         (ParameterKind::Frame { .. }, EditError::InvalidValue { .. }) => format!(
             "{} takes whole frames from {} to {}",
@@ -435,6 +464,16 @@ fn refusal(parameter: &Parameter, error: &EditError) -> String {
             format!("Cannot change {}: {error}", parameter.label)
         }
         _ => format!("Cannot change {}: {error}", parameter.label),
+    }
+}
+
+/// The numbers within limits, as a refusal names them: a limit at the end of the finite range
+/// goes unnamed, since no one types its 309 digits.
+fn numbers(limits: &RangeInclusive<f64>) -> String {
+    match (*limits.start(), *limits.end()) {
+        (f64::MIN, f64::MAX) => "any finite number".to_owned(),
+        (start, f64::MAX) => format!("numbers from {} up", number(start)),
+        (start, end) => format!("numbers from {} to {}", number(start), number(end)),
     }
 }
 

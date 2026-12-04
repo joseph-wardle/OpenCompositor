@@ -744,7 +744,7 @@ mod tests {
     use std::collections::HashSet;
 
     use opencompositor_kernels::{
-        BoxPass, BoxSum, Exposure, Merge, Premult, Saturation, Unpremult, ulp_distance,
+        BoxPass, BoxSum, Exposure, GradeLinear, Merge, Premult, Saturation, Unpremult, ulp_distance,
     };
 
     use super::*;
@@ -779,6 +779,15 @@ mod tests {
         let size = at_origin(4, 4);
         let (input, output) = (plane(4, 4), plane(4, 4));
         let op = Exposure { gain: 1.0 };
+        kernels
+            .map(&mut encoder, &op, [(&input, size)], size, [&output])
+            .expect("planes of one size");
+        let op = GradeLinear {
+            a: 1.0,
+            b: 0.0,
+            low: 0.0,
+            high: 1.0,
+        };
         kernels
             .map(&mut encoder, &op, [(&input, size)], size, [&output])
             .expect("planes of one size");
@@ -1061,6 +1070,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Grade's line and clamps on the GPU against the CPU definition within
+    /// `4ε × (|a × v| + |b|)`, a driver splitting the fused step; non-finite results agree by
+    /// class, so a NaN must pass both clamps on the driver too, though the module does not ask
+    /// it to keep NaN, and zeros agree by sign.
+    #[test]
+    fn grade_linear_on_the_gpu_is_within_its_bound_of_the_cpu_definition() {
+        let (device, queue) = headless::device();
+        let mut kernels = Kernels::new(&device);
+        let inf = f32::INFINITY;
+        let ops = [
+            GradeLinear {
+                a: 1.25,
+                b: -0.1,
+                low: -inf,
+                high: inf,
+            },
+            GradeLinear {
+                a: 2.0,
+                b: 0.5,
+                low: 0.0,
+                high: inf,
+            },
+            GradeLinear {
+                a: -1.0,
+                b: 1.0,
+                low: -inf,
+                high: 1.0,
+            },
+            GradeLinear {
+                a: 0.3,
+                b: 0.18,
+                low: 0.0,
+                high: 1.0,
+            },
+        ];
+        let mut worst = 0.0f64;
+        for (width, height) in SIZES {
+            let size = at_origin(width, height);
+            let texels = texels((width * height) as usize);
+            let input = headless::upload(&device, &queue, width, height, &texels);
+            for op in ops {
+                let output = headless::output(&device, width, height);
+                let mut encoder = device.create_command_encoder(&Default::default());
+                kernels
+                    .map(&mut encoder, &op, [(&input, size)], size, [&output])
+                    .expect("two planes of one size");
+                queue.submit([encoder.finish()]);
+                let result = headless::readback(&device, &queue, &output);
+                for (i, (&actual, &v)) in result.iter().zip(&texels).enumerate() {
+                    let expected =
+                        opencompositor_kernels::grade_linear(v, op.a, op.b, op.low, op.high);
+                    let what = format!(
+                        "{width}x{height} texel {i}: {v:?} through {op:?} gave {actual:?}, \
+                         not {expected:?}"
+                    );
+                    if !expected.is_finite() {
+                        assert_eq!(ulp_distance(actual, expected), 0, "{what}");
+                        continue;
+                    }
+                    if actual == 0.0 && expected == 0.0 {
+                        assert_eq!(actual.to_bits(), expected.to_bits(), "{what}: zero sign");
+                    }
+                    let bound = 4.0
+                        * f64::from(f32::EPSILON)
+                        * (f64::from(op.a * v).abs() + f64::from(op.b).abs());
+                    let error = (f64::from(actual) - f64::from(expected)).abs();
+                    assert!(error <= bound, "{what}");
+                    if bound > 0.0 {
+                        worst = worst.max(error / bound);
+                    }
+                }
+            }
+        }
+        println!("grade_linear on the GPU: at worst {worst:.3} of its bound from the CPU");
     }
 
     /// Alphas for the GPU over test: the usual range, beyond it, and the non-finite classes.

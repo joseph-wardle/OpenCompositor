@@ -14,7 +14,7 @@ use openusd::sdf;
 use openusd::usd::{Attribute, CommittedChange, ResolveInfoSource, Stage};
 use openusd::vt;
 
-use crate::author::{COMP_TYPE, OUTPUT, POSITION};
+use crate::author::{COMP_TYPE, ColorType, OUTPUT, POSITION};
 use crate::network::{InputSlot, MAX_SLOTS, Network, Node, NodeId, Timeline, TimelineError};
 use crate::nodes::NodeKind;
 use crate::parameter::{Number, Parameter, ParameterKind, Samples, Value, describe, validate};
@@ -370,6 +370,13 @@ impl Compiler {
                         node.refuse(wrong_type(parameter.label, &attribute, "a file"));
                         continue;
                     }
+                    (ParameterKind::Color(_), value) => match color(&attribute, value) {
+                        Some(color) => Value::Color(color),
+                        None => {
+                            node.refuse(wrong_type(parameter.label, &attribute, "a colour"));
+                            continue;
+                        }
+                    },
                 };
                 match node.set_value(parameter.name, value) {
                     Ok(()) => {
@@ -543,6 +550,19 @@ fn number(value: &vt::Value) -> Option<f64> {
         vt::Value::Float(number) => Some(f64::from(number)),
         vt::Value::Half(number) => Some(f64::from(number)),
         vt::Value::Int(number) => Some(f64::from(number)),
+        _ => None,
+    }
+}
+
+/// A colour parameter's value, R, G and B, if the attribute is typed a colour: a `float3` or a
+/// `vector3f` holds the same triple in another role, and is refused, as USD and MaterialX keep
+/// role.
+fn color(attribute: &Attribute, value: &vt::Value) -> Option<[f64; 3]> {
+    ColorType::of_type(&attribute.type_name().ok()??)?;
+    match *value {
+        vt::Value::Vec3f(color) => Some([color.x, color.y, color.z].map(f64::from)),
+        vt::Value::Vec3d(color) => Some([color.x, color.y, color.z]),
+        vt::Value::Vec3h(color) => Some([color.x, color.y, color.z].map(f64::from)),
         _ => None,
     }
 }

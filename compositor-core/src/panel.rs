@@ -2,7 +2,7 @@
 
 use crate::files::scanned_end;
 use crate::network::NodeId;
-use crate::parameter::{Parameter, ParameterKind, Value, resolve};
+use crate::parameter::{Parameter, Value, resolve};
 use crate::session::{KeyState, Property, RefusedConnection, Session};
 
 /// One node's parameters as the panel shows them.
@@ -39,8 +39,9 @@ pub struct Row {
     /// How the parameter stands in time at the frame. `None` for one that takes no keys, or is
     /// animated in a way this version does not read.
     pub keys: Option<KeyState>,
-    /// A number's type as authored, if other than `double`: `float`, `half` or `int`.
-    pub number: Option<&'static str>,
+    /// The type as authored, if other than the kind's own: `float`, `half` or `int` for a
+    /// number, `color3d` or `color3h` for a colour.
+    pub authored_type: Option<&'static str>,
 }
 
 /// Whether a value or animation was set, which the panel shows apart from what it resolves to: a
@@ -74,12 +75,7 @@ impl Panel {
                     ValueState::Absent
                 },
                 keys: session.key_state(node, parameter.name).ok(),
-                number: match parameter.kind {
-                    ParameterKind::Float(_) | ParameterKind::Frame { .. } => {
-                        session.number_type(node, parameter.name)
-                    }
-                    ParameterKind::File => None,
-                },
+                authored_type: session.authored_type(node, parameter),
             })
             .collect();
         let mut key_frames: Vec<f64> = (shown.kind.node_type().parameters.iter())

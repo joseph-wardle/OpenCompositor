@@ -6,7 +6,7 @@ use std::path::{Component, Path};
 use openusd::sdf;
 
 use super::{Changes, EditError, EditInProgress, Session};
-use crate::author::{NumberType, ValueChange, ValueEdit};
+use crate::author::{AuthoredType, ValueChange, ValueEdit};
 use crate::compile::{Animation, animation};
 use crate::network::NodeId;
 use crate::parameter::{ParameterKind, Value, ValueError, describe, resolve};
@@ -109,7 +109,7 @@ impl Session {
             ("Set Key", ValueChange::Key { frame, value })
         };
         let edit = ValueEdit {
-            number: NumberType::of(&self.stage, &attribute),
+            authored: AuthoredType::of(&self.stage, &attribute),
             node: self.path(node).clone(),
             parameter: described.name,
             change,
@@ -183,7 +183,7 @@ impl Session {
         }
         .map_err(invalid)?;
         let attribute = self.parameter_attribute(id, described.name);
-        let number = NumberType::of(&self.stage, &attribute);
+        let authored = AuthoredType::of(&self.stage, &attribute);
         let change = match (
             self.animation(&attribute),
             edited.authored_value(described.name),
@@ -199,6 +199,7 @@ impl Session {
             (_, None) => ValueChange::Clear,
             // A value set for every frame would never be read under the samples.
             (Animation::Samples, Some(&Value::Float(value))) => {
+                let number = authored.and_then(AuthoredType::number);
                 if !number.is_none_or(|number| number.holds(value)) {
                     return Err(invalid(ValueError::NotInt));
                 }
@@ -208,7 +209,7 @@ impl Session {
             (_, Some(value)) => ValueChange::Set(value.clone()),
         };
         let edit = ValueEdit {
-            number,
+            authored,
             node: self.path(id).clone(),
             parameter: described.name,
             change,

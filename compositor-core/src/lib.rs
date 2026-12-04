@@ -51,7 +51,8 @@ pub use network::{
 pub use nodes::{Expects, Makes, NodeInput, NodeKind, NodeType, node_kinds};
 pub use panel::{Panel, Row, ValueState};
 pub use parameter::{
-    FRAME_LIMIT, FloatParameter, Parameter, ParameterKind, Resolved, Value, ValueError, resolve,
+    ColorParameter, FRAME_LIMIT, FloatParameter, Parameter, ParameterKind, Resolved, Value,
+    ValueError, resolve,
 };
 pub use playback::{
     Direction, FrameMark, MAX_MARKED_FRAMES, PlaybackMode, RangeSource, Timebar, TimecodeError,

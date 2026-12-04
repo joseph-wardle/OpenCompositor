@@ -46,6 +46,15 @@ pub(crate) fn saturation(amount: Option<f64>) -> Node {
     node
 }
 
+/// A Grade with these colours set, by name.
+pub(crate) fn grade(colours: &[(&str, [f64; 3])]) -> Node {
+    let mut node = Node::new(NodeKind::Grade, "Grade", ORIGIN);
+    for &(name, colour) in colours {
+        node.set_value(name, Value::Color(colour)).unwrap();
+    }
+    node
+}
+
 pub(crate) fn unpremult() -> Node {
     Node::new(NodeKind::Unpremult, "Unpremult", ORIGIN)
 }
@@ -107,15 +116,19 @@ pub(crate) fn graph(
     network.assign_inputs(&assignments).unwrap()
 }
 
-/// A network of these nodes, with IDs from 1, each Exposure, Saturation, Premult and Unpremult
-/// taking the image of the node before it.
+/// A network of these nodes, with IDs from 1, each Exposure, Saturation, Grade, Premult and
+/// Unpremult taking the image of the node before it.
 pub(crate) fn chain(nodes: impl IntoIterator<Item = Node>) -> Network {
     let mut network = Network::default();
     let mut previous = None;
     let mut assignments = Vec::new();
     for (id, node) in (1..).map(NodeId).zip(nodes) {
         if let (
-            NodeKind::Exposure | NodeKind::Saturation | NodeKind::Premult | NodeKind::Unpremult,
+            NodeKind::Exposure
+            | NodeKind::Saturation
+            | NodeKind::Grade
+            | NodeKind::Premult
+            | NodeKind::Unpremult,
             Some(source),
         ) = (&node.kind, previous)
         {
@@ -878,6 +891,93 @@ fn saturation_gives_each_primary_its_weight_at_amount_0_and_shares_alpha() {
         }
     }
     assert!(Plane::ptr_eq(saturated.plane(Channel::A), &alpha));
+}
+
+/// The default Grade, and one whose lines are the identity only as rounded to f32, maps
+/// nothing: every plane is the source's own.
+#[test]
+fn grade_whose_lines_are_the_identity_is_its_source() {
+    let evaluator = Evaluator::new();
+    let source = image(4, 3, [1, 2, 3, 4].map(|seed| finite_plane(12, seed)));
+    let near = [1.0 + 1e-12; 3];
+    for colours in [&[][..], &[("gain", near), ("offset", [1e-50; 3])][..]] {
+        let key = key(&chain([reader("a.png"), grade(colours)]), 2);
+        let output = evaluator
+            .compute_unstopped(&key, &[&source], &mut Vec::new())
+            .unwrap();
+        for channel in Channel::ALL {
+            assert!(
+                Plane::ptr_eq(output.plane(channel), source.plane(channel)),
+                "{colours:?}: {channel:?}"
+            );
+        }
+    }
+}
+
+/// Each channel through its own line, from colours whose `a` and `b` are exact: R's points
+/// equal, so `a` is `10000 × Multiply`; G the identity, its plane the source's; B's every
+/// colour set. A is the source's plane.
+#[test]
+fn grade_takes_each_channel_through_its_line_and_shares_alpha() {
+    let evaluator = Evaluator::new();
+    let source = image(4, 3, [1, 2, 3, 4].map(|seed| finite_plane(12, seed)));
+    let colours = [
+        ("blackpoint", [0.5, 0.0, 0.25]),
+        ("whitepoint", [0.5, 1.0, 0.75]),
+        ("lift", [0.0, 0.0, 0.125]),
+        ("gain", [1.0, 1.0, 2.125]),
+        ("multiply", [2.0, 1.0, 0.5]),
+        ("offset", [0.0, 0.0, -1.0]),
+    ];
+    let key = key(&chain([reader("a.png"), grade(&colours)]), 2);
+    let output = evaluator
+        .compute_unstopped(&key, &[&source], &mut Vec::new())
+        .unwrap();
+    // R: a = 10000 × 2, b = −a × 0.5. B: a = 0.5 × 2 ÷ 0.5 = 2, b = −1 + 0.125 − 2 × 0.25.
+    for (channel, a, b) in [(Channel::R, 20000.0, -10000.0), (Channel::B, 2.0, -1.375)] {
+        for (pixel, (&v, &actual)) in
+            zip(&**source.plane(channel), &**output.plane(channel)).enumerate()
+        {
+            let expected =
+                opencompositor_kernels::grade_linear(v, a, b, f32::NEG_INFINITY, f32::INFINITY);
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "{channel:?} at {pixel}"
+            );
+        }
+    }
+    assert!(Plane::ptr_eq(
+        output.plane(Channel::G),
+        source.plane(Channel::G)
+    ));
+    assert!(Plane::ptr_eq(
+        output.plane(Channel::A),
+        source.plane(Channel::A)
+    ));
+}
+
+/// Nearly equal points overflow `a` in f32, unguarded, as Nuke's do: a pixel then takes what f32
+/// arithmetic gives, an infinity of its sign, NaN at zero.
+#[test]
+fn grade_with_nearly_equal_points_gives_what_f32_arithmetic_does() {
+    let evaluator = Evaluator::new();
+    let colour: Plane = vec![0.5, 0.0, -0.5].into();
+    let source = image(
+        3,
+        1,
+        [colour.clone(), colour.clone(), colour, vec![1.0; 3].into()],
+    );
+    let key = key(
+        &chain([reader("a.png"), grade(&[("whitepoint", [1e-40; 3])])]),
+        2,
+    );
+    let output = evaluator
+        .compute_unstopped(&key, &[&source], &mut Vec::new())
+        .unwrap();
+    let red = output.plane(Channel::R);
+    assert_eq!((red[0], red[2]), (f32::INFINITY, f32::NEG_INFINITY));
+    assert!(red[1].is_nan());
 }
 
 #[test]

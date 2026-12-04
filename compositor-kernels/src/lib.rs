@@ -18,6 +18,7 @@ pub mod blur;
 pub mod exposure;
 #[cfg(target_arch = "spirv")]
 pub mod gpu;
+pub mod grade;
 pub mod merge;
 pub mod premult;
 pub mod primitives;
@@ -26,6 +27,7 @@ pub mod unpremult;
 
 pub use blur::{BoxPass, BoxSum};
 pub use exposure::{Exposure, exposure};
+pub use grade::{GradeLinear, grade_linear};
 pub use merge::{Merge, mix, over};
 pub use premult::{Premult, premult};
 pub use primitives::{
