@@ -15,7 +15,9 @@ use crate::files::{Files, reading, unanchored};
 use crate::image::{Image, Oversize, Plane, Window};
 use crate::kernels::cpu::Level;
 use crate::network::{Network, Node, NodeId, frame_map};
-use crate::nodes::{NodeKind, blur, exposure, merge, pointwise, premult, saturation, unpremult};
+use crate::nodes::{
+    NodeKind, blur, exposure, grade, merge, pointwise, premult, saturation, unpremult,
+};
 use crate::parameter::{Resolved, resolve};
 use crate::read::{ReadError, read_image_until};
 
@@ -732,6 +734,12 @@ impl Evaluator {
                     &self.pool,
                     source(),
                     &saturation::maps(values),
+                    released,
+                ))),
+                NodeKind::Grade => Ok(Some(pointwise::compute(
+                    &self.pool,
+                    source(),
+                    &grade::maps(values),
                     released,
                 ))),
                 NodeKind::Premult => Ok(Some(pointwise::compute(

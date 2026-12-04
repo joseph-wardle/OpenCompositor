@@ -4,6 +4,7 @@
 pub(crate) mod blur;
 pub(crate) mod exposure;
 pub(crate) mod frame_hold;
+pub(crate) mod grade;
 pub(crate) mod merge;
 pub(crate) mod pointwise;
 pub(crate) mod premult;
@@ -22,6 +23,7 @@ pub enum NodeKind {
     Reader,
     Exposure,
     Saturation,
+    Grade,
     Premult,
     Unpremult,
     Merge,
@@ -37,6 +39,7 @@ impl NodeKind {
             NodeKind::Reader => &reader::NODE_TYPE,
             NodeKind::Exposure => &exposure::NODE_TYPE,
             NodeKind::Saturation => &saturation::NODE_TYPE,
+            NodeKind::Grade => &grade::NODE_TYPE,
             NodeKind::Premult => &premult::NODE_TYPE,
             NodeKind::Unpremult => &unpremult::NODE_TYPE,
             NodeKind::Merge => &merge::NODE_TYPE,
@@ -98,6 +101,7 @@ const NODE_KINDS: &[NodeKind] = &[
     NodeKind::Reader,
     NodeKind::Exposure,
     NodeKind::Saturation,
+    NodeKind::Grade,
     NodeKind::Premult,
     NodeKind::Unpremult,
     NodeKind::Merge,

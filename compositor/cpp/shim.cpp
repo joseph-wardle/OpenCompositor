@@ -17,6 +17,7 @@
 #include <QtGui/QScreen>
 #include <QtGui/QWheelEvent>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QDoubleSpinBox>
 #include <QtWidgets/QFileDialog>
@@ -967,17 +968,46 @@ void ParameterPanel::rebuild(const PanelData &data) {
         connect(label, &QLabel::customContextMenuRequested, this, [=, this](const QPoint &at) {
             popup_reset_menu(name, new QMenu(this), label->mapToGlobal(at));
         });
-        auto *field = new QLineEdit;
-        field->installEventFilter(this);
-        field->setContextMenuPolicy(Qt::CustomContextMenu);
-        connect(field, &QLineEdit::customContextMenuRequested, this, [=, this](const QPoint &at) {
-            popup_reset_menu(name, field->createStandardContextMenu(), field->mapToGlobal(at));
-        });
-        connect(field, &QLineEdit::editingFinished, this, [=, this] { committed(name); });
+        // A field of the row, whose text is sent once the artist has changed it.
+        auto new_field = [=, this](std::function<void()> committed) {
+            auto *field = new QLineEdit;
+            field->installEventFilter(this);
+            field->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(field, &QLineEdit::customContextMenuRequested, this,
+                    [=, this](const QPoint &at) {
+                        popup_reset_menu(name, field->createStandardContextMenu(),
+                                         field->mapToGlobal(at));
+                    });
+            connect(field, &QLineEdit::editingFinished, this, committed);
+            return field;
+        };
+        QLineEdit *field = nullptr;
+        std::array<QLineEdit *, 3> components{};
+        QCheckBox *check = nullptr;
+        if (data.kind != RowKind::Color && data.kind != RowKind::Bool)
+            field = new_field([=, this] { committed(name); });
         grid->addWidget(label, index, 0);
         QSlider *row_slider = nullptr;
         QToolButton *row_key = nullptr;
-        if (data.kind == RowKind::Float) {
+        if (data.kind == RowKind::Bool) {
+            check = new QCheckBox;
+            connect(check, &QCheckBox::clicked, this,
+                    [=, this] { send(PanelGestureKind::Toggled, name); });
+            grid->addWidget(check, index, 1);
+        } else if (data.kind == RowKind::Color) {
+            auto *box = new QHBoxLayout;
+            const char *names[3] = {"R", "G", "B"};
+            for (int i = 0; i < 3; ++i) {
+                components[i] = new_field([=, this] { committed_component(name, i); });
+                components[i]->setFixedWidth(
+                    components[i]->fontMetrics().horizontalAdvance(QStringLiteral("-000.0000")) +
+                    12);
+                components[i]->setToolTip(QString::fromLatin1(names[i]));
+                box->addWidget(components[i]);
+            }
+            box->addStretch(1);
+            grid->addLayout(box, index, 1, 1, 2);
+        } else if (data.kind == RowKind::Float) {
             field->setFixedWidth(field->fontMetrics().horizontalAdvance(QStringLiteral("-000.0000")) +
                                  12);
             auto *slider = new ParameterSlider(content);
@@ -1029,8 +1059,8 @@ void ParameterPanel::rebuild(const PanelData &data) {
             box->addWidget(reload);
             grid->addLayout(box, index, 1, 1, 2);
         }
-        rows.push_back(
-            Row{name, label, field, row_slider, row_key, std::nullopt, QString(), false, data.kind});
+        rows.push_back(Row{name, label, field, components, check, row_slider, row_key, std::nullopt,
+                           QString(), {}, false, data.kind});
         ++index;
     }
     grid->setRowStretch(index, 1);
@@ -1043,9 +1073,21 @@ void ParameterPanel::refresh(Row &row, const PanelRow &data) {
     font.setBold(data.authored);
     row.label->setFont(font);
     row.label->setToolTip(data.tooltip);
-    row.shown = data.text;
-    row.field->setText(data.text);
-    row.field->setCursorPosition(0);
+    if (row.check) {
+        QSignalBlocker blocker(row.check);
+        row.check->setChecked(data.checked);
+    }
+    if (row.field) {
+        row.shown = data.text;
+        row.field->setText(data.text);
+        row.field->setCursorPosition(0);
+    }
+    for (size_t i = 0; i < row.components.size(); ++i) {
+        if (!row.components[i]) continue;
+        row.shown_components[i] = data.components[i];
+        row.components[i]->setText(data.components[i]);
+        row.components[i]->setCursorPosition(0);
+    }
     if (row.kind == RowKind::Property || row.kind == RowKind::Connection)
         row.field->setReadOnly(!data.editable);
     if (row.slider && !row.slider->isSliderDown()) {
@@ -1099,6 +1141,14 @@ void ParameterPanel::committed(const QString &name) {
     send(PanelGestureKind::Typed, name, 0, row->field->text());
 }
 
+void ParameterPanel::committed_component(const QString &name, int component) {
+    Row *row = this->row(name);
+    if (!row) return;
+    QLineEdit *field = row->components[component];
+    if (field->text() == row->shown_components[component]) return;
+    send(PanelGestureKind::Typed, name, 0, field->text(), component);
+}
+
 bool ParameterPanel::eventFilter(QObject *watched, QEvent *event) {
     if (event->type() == QEvent::KeyPress &&
         static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
@@ -1108,10 +1158,17 @@ bool ParameterPanel::eventFilter(QObject *watched, QEvent *event) {
             return true;
         }
         for (Row &row : rows) {
-            if (row.field != watched) continue;
-            row.field->setText(row.shown);
-            row.field->clearFocus();
-            return true;
+            if (row.field && row.field == watched) {
+                row.field->setText(row.shown);
+                row.field->clearFocus();
+                return true;
+            }
+            for (size_t i = 0; i < row.components.size(); ++i) {
+                if (!row.components[i] || row.components[i] != watched) continue;
+                row.components[i]->setText(row.shown_components[i]);
+                row.components[i]->clearFocus();
+                return true;
+            }
         }
     }
     return QWidget::eventFilter(watched, event);
@@ -1131,9 +1188,9 @@ void ParameterPanel::popup_reset_menu(const QString &name, QMenu *menu, const QP
 }
 
 void ParameterPanel::send(PanelGestureKind kind, const QString &parameter, int tick,
-                          const QString &text) {
+                          const QString &text, int component) {
     if (refreshing) return;
-    gestures(PanelGesture{kind, parameter, tick, text});
+    gestures(PanelGesture{kind, parameter, tick, text, component});
 }
 
 ParameterPanel *new_parameter_panel(QMainWindow *window, QMenu *menu, QDockWidget *viewer,

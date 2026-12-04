@@ -405,6 +405,222 @@ def OcComp "Comp"
     assert_eq!(stops(&session, whole), Some(Value::Float(0.5)));
 }
 
+const COLOURS: &str = r#"#usda 1.0
+(
+    defaultPrim = "Comp"
+)
+
+def OcComp "Comp"
+{
+    def OcGrade "Single"
+    {
+        color3f inputs:gain = (0.5, 1, 2)
+    }
+
+    def OcGrade "Double"
+    {
+        color3d inputs:gain = (0.25, 1, 4)
+    }
+
+    def OcGrade "Half"
+    {
+        color3h inputs:gain = (0.5, 1, 2)
+    }
+
+    def OcGrade "Legacy"
+    {
+        Color inputs:gain = (0.25, 1, 4)
+    }
+
+    def OcGrade "Point"
+    {
+        float3 inputs:gain = (0.5, 1, 2)
+    }
+
+    def OcGrade "Vector"
+    {
+        vector3f inputs:gain = (0.5, 1, 2)
+    }
+
+    def OcGrade "Scalar"
+    {
+        double inputs:gain = 2
+    }
+
+    def OcGrade "Animated"
+    {
+        color3f inputs:gain.timeSamples = { 1: (1, 1, 1), 11: (2, 2, 2) }
+    }
+}
+"#;
+
+/// A colour's role lives only in its type's name, so a triple of another role is refused, and
+/// the legacy `Color` is read as the `color3d` it is.
+#[test]
+fn a_colour_is_read_from_a_colour_type_alone() {
+    let mut session = Session::from_usda(COLOURS);
+    let gain = |name: &str| {
+        let node = session.network().node(named(&session, name)).unwrap();
+        node.authored_value("gain").cloned()
+    };
+    for (name, colour) in [
+        ("Single", [0.5, 1.0, 2.0]),
+        ("Double", [0.25, 1.0, 4.0]),
+        ("Half", [0.5, 1.0, 2.0]),
+        ("Legacy", [0.25, 1.0, 4.0]),
+    ] {
+        assert_eq!(problem(&session, named(&session, name)), None, "{name}");
+        assert_eq!(gain(name), Some(Value::Color(colour)), "{name}");
+    }
+    for (name, problem_text) in [
+        ("Point", "Gain is authored as float3, not a colour"),
+        ("Vector", "Gain is authored as vector3f, not a colour"),
+        ("Scalar", "Gain is authored as double, not a colour"),
+        (
+            "Animated",
+            "Gain is animated, which this version cannot evaluate for a Grade",
+        ),
+    ] {
+        let id = named(&session, name);
+        assert_eq!(
+            problem(&session, id).as_deref(),
+            Some(problem_text),
+            "{name}"
+        );
+        assert_eq!(gain(name), None, "{name}");
+    }
+    let animated = named(&session, "Animated");
+    assert_eq!(
+        session.set_value(animated, "gain", Value::Color([3.0; 3])),
+        Err(EditError::InvalidValue {
+            node: animated,
+            parameter: "gain".to_owned(),
+            error: ValueError::Animated,
+        })
+    );
+}
+
+#[test]
+fn a_set_keeps_the_type_a_colour_was_authored_as_and_a_new_one_is_color3f() {
+    let mut session = Session::from_usda(COLOURS);
+    for name in ["Double", "Half", "Legacy"] {
+        let id = named(&session, name);
+        session
+            .set_value(id, "gain", Value::Color([2.0, 0.5, 1.0]))
+            .unwrap();
+    }
+    let changes = session.create_node("grade", ORIGIN, None).unwrap();
+    let created = *changes.nodes.first().unwrap();
+    session
+        .set_value(created, "offset", Value::Color([0.1, 0.0, -0.5]))
+        .unwrap();
+    let text = session.root_layer_text();
+    assert_eq!(
+        text.matches("color3d inputs:gain = (2, 0.5, 1)").count(),
+        2,
+        "{text}"
+    );
+    assert!(text.contains("color3h inputs:gain = (2, 0.5, 1)"), "{text}");
+    assert!(
+        text.contains("color3f inputs:offset = (0.1, 0, -0.5)"),
+        "{text}"
+    );
+
+    let panel = crate::Panel::of(&session, named(&session, "Double"), false).unwrap();
+    let row = |panel: &crate::Panel, name: &str| {
+        (panel.rows.iter())
+            .find(|row| row.parameter.name == name)
+            .unwrap()
+            .authored_type
+    };
+    assert_eq!(row(&panel, "gain"), Some("color3d"));
+    let panel = crate::Panel::of(&session, created, false).unwrap();
+    assert_eq!((row(&panel, "offset"), row(&panel, "gain")), (None, None));
+}
+
+const CLAMPS: &str = r#"#usda 1.0
+(
+    defaultPrim = "Comp"
+)
+
+def OcComp "Comp"
+{
+    def OcGrade "Set"
+    {
+        bool inputs:blackClamp = 0
+        bool inputs:whiteClamp = 1
+    }
+
+    def OcGrade "Whole"
+    {
+        int inputs:whiteClamp = 1
+    }
+
+    def OcGrade "Animated"
+    {
+        bool inputs:whiteClamp.timeSamples = { 1: 0, 11: 1 }
+    }
+}
+"#;
+
+/// A bool is read from a `bool` alone, an `int` refused as a colour's other roles are, and an
+/// animated one refused as animated; a new one is authored `bool`.
+#[test]
+fn a_bool_is_read_from_a_bool_alone_and_authored_as_one() {
+    let mut session = Session::from_usda(CLAMPS);
+    let set = named(&session, "Set");
+    let node = session.network().node(set).unwrap();
+    assert_eq!(
+        (
+            node.authored_value("blackClamp"),
+            node.authored_value("whiteClamp")
+        ),
+        (Some(&Value::Bool(false)), Some(&Value::Bool(true)))
+    );
+    for (name, problem_text) in [
+        ("Whole", "White Clamp is authored as int, not a bool"),
+        (
+            "Animated",
+            "White Clamp is animated, which this version cannot evaluate for a Grade",
+        ),
+    ] {
+        let id = named(&session, name);
+        assert_eq!(
+            problem(&session, id).as_deref(),
+            Some(problem_text),
+            "{name}"
+        );
+    }
+    let animated = named(&session, "Animated");
+    assert_eq!(
+        session.set_value(animated, "whiteClamp", Value::Bool(false)),
+        Err(EditError::InvalidValue {
+            node: animated,
+            parameter: "whiteClamp".to_owned(),
+            error: ValueError::Animated,
+        })
+    );
+    assert_eq!(
+        session.set_value(set, "whiteClamp", Value::Float(1.0)),
+        Err(EditError::InvalidValue {
+            node: set,
+            parameter: "whiteClamp".to_owned(),
+            error: ValueError::WrongKind,
+        })
+    );
+    let changes = session.create_node("grade", ORIGIN, None).unwrap();
+    let created = *changes.nodes.first().unwrap();
+    session
+        .set_value(created, "whiteClamp", Value::Bool(true))
+        .unwrap();
+    let text = session.root_layer_text();
+    assert_eq!(
+        text.matches("bool inputs:whiteClamp = 1").count(),
+        2,
+        "{text}"
+    );
+}
+
 #[test]
 fn a_timeline_authored_wrongly_reads_as_the_default_and_says_why() {
     let session = Session::from_usda(

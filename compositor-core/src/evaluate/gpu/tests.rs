@@ -4,7 +4,7 @@ use opencompositor_kernels::{BoxPass, Exposure, ulp_distance};
 
 use super::*;
 use crate::evaluate::tests::{
-    blur, chain, exposure, finite_plane, gain, graph, image, key, merge, premult, reader,
+    blur, chain, exposure, finite_plane, gain, grade, graph, image, key, merge, premult, reader,
     saturation, unpremult, write_png,
 };
 use crate::fixtures::{directory, write_exr};
@@ -12,6 +12,7 @@ use crate::kernels::headless;
 use crate::network::{InputSlot, Node};
 use crate::nodes::NodeKind;
 use crate::nodes::pointwise::{self, ChannelMap};
+use crate::parameter::Value;
 
 /// Tests' stand-in for the device running out of memory, which lavapipe never reports: with a
 /// cap, an attempt that ends with the planes alive over it is refused, as a failed creation's
@@ -249,6 +250,53 @@ fn saturation_on_the_gpu_is_the_cpu_result_on_exact_values() {
     for amount in [None, Some(0.0), Some(0.5), Some(2.0), Some(-1.0)] {
         let key = key(&chain([reader(&path), saturation(amount)]), 2);
         devices.assert_agree(&key, 0, &format!("Saturation at {amount:?}"));
+    }
+}
+
+/// Grade with lines of powers of two, whose product with a power of two is exact, so that a
+/// driver splitting the fused step rounds no differently: R holds the special values, NaN
+/// among them, which the clamps keep, G and B zeros and powers of two of either sign. Each
+/// set of lines goes through the default Black Clamp, both clamps and neither.
+#[test]
+fn grade_on_the_gpu_is_the_cpu_result_on_exact_values() {
+    let path = directory("grade").join("exact.exr");
+    let (width, height) = (37, 19);
+    let exact = |seed: usize| -> Vec<f32> {
+        (seed..seed + width * height)
+            .map(|i| match i % 5 {
+                0 => 0.0,
+                1 => -0.0,
+                _ => {
+                    let magnitude = 2f32.powi((i * 13 % 21) as i32 - 10);
+                    if i % 3 == 0 { -magnitude } else { magnitude }
+                }
+            })
+            .collect()
+    };
+    let channels = vec![
+        ("R", special_values(width * height, 0)),
+        ("G", exact(7)),
+        ("B", exact(19)),
+        ("A", special_values(width * height, 3)),
+    ];
+    write_exr(
+        &path,
+        ((0, 0), (32, 16)),
+        (-3, -2),
+        (width, height),
+        channels,
+    );
+    let mut devices = Devices::new();
+    let lines = [("gain", [2.0, 0.5, 4.0]), ("offset", [0.25, -1.0, 0.0])];
+    for colours in [&[][..], &lines[..]] {
+        for (black, white) in [(true, false), (true, true), (false, false)] {
+            let mut node = grade(colours);
+            node.set_value("blackClamp", Value::Bool(black)).unwrap();
+            node.set_value("whiteClamp", Value::Bool(white)).unwrap();
+            let key = key(&chain([reader(&path), node]), 2);
+            let what = format!("Grade with {colours:?}, clamps {black} and {white}");
+            devices.assert_agree(&key, 0, &what);
+        }
     }
 }
 

@@ -172,6 +172,10 @@ pub mod ffi {
         authored: bool,
         tooltip: QString,
         text: QString,
+        /// Color only: R, G and B, each in its own field.
+        components: [QString; 3],
+        /// Bool only: whether the box is checked.
+        checked: bool,
         /// Float only: the slider's positions from 0, and where it is.
         ticks: i32,
         tick: i32,
@@ -204,6 +208,10 @@ pub mod ffi {
         /// A whole frame number, in a field alone.
         Frame,
         File,
+        /// R, G and B, each a number in its own field.
+        Color,
+        /// On or off, a checkbox.
+        Bool,
         /// One of the node's other properties, under its full name, removed where a parameter
         /// is reset.
         Property,
@@ -222,6 +230,8 @@ pub mod ffi {
         tick: i32,
         /// What was typed, into a field of either kind or the name.
         text: QString,
+        /// Which of a colour's fields was typed into: R 0, G 1, B 2.
+        component: i32,
     }
 
     #[derive(Debug)]
@@ -242,6 +252,8 @@ pub mod ffi {
         Unpin,
         /// A new name typed for the node.
         Renamed,
+        /// A checkbox clicked, turning its value over.
+        Toggled,
     }
 
     /// The timebar as Rust sends it.

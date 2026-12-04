@@ -1724,7 +1724,7 @@ dependencies = [
 
 [[package]]
 name = "opencompositor"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -1739,7 +1739,7 @@ dependencies = [
 
 [[package]]
 name = "opencompositor-core"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "exr",
  "half",
@@ -1756,7 +1756,7 @@ dependencies = [
 
 [[package]]
 name = "opencompositor-kernels"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "libm",
  "spirv-std",

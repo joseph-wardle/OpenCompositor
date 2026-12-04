@@ -35,6 +35,11 @@ pub enum ParameterKind {
     /// A file, with no default: until one is set, the node has none, and reports it as missing.
     /// A sequence writes its frame number as a run of `#`; printf's `%04d` is stored so.
     File,
+    Color(ColorParameter),
+    /// On or off.
+    Bool {
+        default: bool,
+    },
 }
 
 impl ParameterKind {
@@ -44,6 +49,8 @@ impl ParameterKind {
             ParameterKind::Float(float) => Some(Value::Float(float.default)),
             ParameterKind::Frame { default } => default.map(Value::Float),
             ParameterKind::File => None,
+            ParameterKind::Color(color) => Some(Value::Color(color.default)),
+            ParameterKind::Bool { default } => Some(Value::Bool(*default)),
         }
     }
 
@@ -61,6 +68,14 @@ pub struct FloatParameter {
     /// The range a slider covers. A typed value may go beyond it, as far as the limits.
     pub slider: RangeInclusive<f64>,
     /// The values the node accepts at all.
+    pub limits: RangeInclusive<f64>,
+}
+
+/// A colour, R, G and B, each a real number within the limits. Values are always finite.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColorParameter {
+    pub default: [f64; 3],
+    /// The values each component accepts at all.
     pub limits: RangeInclusive<f64>,
 }
 
@@ -82,6 +97,9 @@ pub enum Value {
     /// copy the path. A relative path is read as the layer authoring it anchors it, which
     /// [`resolve`] gives; one no layer anchors is read nowhere.
     File(Arc<Path>),
+    /// R, G and B.
+    Color([f64; 3]),
+    Bool(bool),
 }
 
 impl PartialEq for Value {
@@ -89,7 +107,9 @@ impl PartialEq for Value {
         match (self, other) {
             (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
             (Value::File(a), Value::File(b)) => a == b,
-            (Value::Float(_) | Value::File(_), _) => false,
+            (Value::Color(a), Value::Color(b)) => a.map(f64::to_bits) == b.map(f64::to_bits),
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Float(_) | Value::File(_) | Value::Color(_) | Value::Bool(_), _) => false,
         }
     }
 }
@@ -102,6 +122,8 @@ impl Hash for Value {
         match self {
             Value::Float(number) => number.to_bits().hash(state),
             Value::File(path) => path.hash(state),
+            Value::Color(color) => color.map(f64::to_bits).hash(state),
+            Value::Bool(on) => on.hash(state),
         }
     }
 }
@@ -147,7 +169,27 @@ pub(crate) fn validate(
             return Err(ValueError::NotUnicode);
         }
         (ParameterKind::File, Value::File(path)) => Value::File(with_hashes(path)),
-        (ParameterKind::Float(_) | ParameterKind::Frame { .. } | ParameterKind::File, _) => {
+        (ParameterKind::Color(color), Value::Color(components)) => {
+            if !components.iter().all(|component| component.is_finite()) {
+                return Err(ValueError::NotFinite);
+            }
+            if !components
+                .iter()
+                .all(|component| color.limits.contains(component))
+            {
+                return Err(ValueError::OutOfLimits(color.limits.clone()));
+            }
+            Value::Color(components.map(|component| component + 0.0))
+        }
+        (ParameterKind::Bool { .. }, Value::Bool(on)) => Value::Bool(on),
+        (
+            ParameterKind::Float(_)
+            | ParameterKind::Frame { .. }
+            | ParameterKind::File
+            | ParameterKind::Color(_)
+            | ParameterKind::Bool { .. },
+            _,
+        ) => {
             return Err(ValueError::WrongKind);
         }
     };
@@ -243,7 +285,7 @@ impl Resolved {
     pub fn float(&self, name: &str) -> Option<f64> {
         match self.get(name)? {
             &Value::Float(value) => Some(value),
-            Value::File(_) => None,
+            Value::File(_) | Value::Color(_) | Value::Bool(_) => None,
         }
     }
 
@@ -251,7 +293,23 @@ impl Resolved {
     pub fn file(&self, name: &str) -> Option<&Arc<Path>> {
         match self.get(name)? {
             Value::File(path) => Some(path),
-            Value::Float(_) => None,
+            Value::Float(_) | Value::Color(_) | Value::Bool(_) => None,
+        }
+    }
+
+    /// The named value if it is a colour.
+    pub fn color(&self, name: &str) -> Option<[f64; 3]> {
+        match self.get(name)? {
+            &Value::Color(color) => Some(color),
+            Value::Float(_) | Value::File(_) | Value::Bool(_) => None,
+        }
+    }
+
+    /// The named value if it is on or off.
+    pub fn bool(&self, name: &str) -> Option<bool> {
+        match self.get(name)? {
+            &Value::Bool(on) => Some(on),
+            Value::Float(_) | Value::File(_) | Value::Color(_) => None,
         }
     }
 }
@@ -274,7 +332,10 @@ pub fn resolve(node: &Node, frame: f64) -> Resolved {
                     ParameterKind::Float(float) => {
                         value.clamp(*float.limits.start(), *float.limits.end())
                     }
-                    ParameterKind::Frame { .. } | ParameterKind::File => value,
+                    ParameterKind::Frame { .. }
+                    | ParameterKind::File
+                    | ParameterKind::Color(_)
+                    | ParameterKind::Bool { .. } => value,
                 })
             };
             let value = match node.anchored(parameter.name) {

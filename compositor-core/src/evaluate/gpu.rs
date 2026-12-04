@@ -17,7 +17,9 @@ use super::{
 };
 use crate::image::{Channel, Image, ImageInfo, Plane, Window};
 use crate::kernels::{Kernels, Planes};
-use crate::nodes::{NodeKind, blur, exposure, merge, pointwise, premult, saturation, unpremult};
+use crate::nodes::{
+    NodeKind, blur, exposure, grade, merge, pointwise, premult, saturation, unpremult,
+};
 use crate::viewer_cache::{GpuCopier, GpuCopy};
 
 /// The most bytes of textures evaluation retains on one device. A default, sized for a GPU of
@@ -679,6 +681,13 @@ impl Evaluator {
                         &mut encoder,
                         source,
                         &saturation::maps(values),
+                        &mut released,
+                    )),
+                    NodeKind::Grade => Ok(pointwise::record(
+                        gpu,
+                        &mut encoder,
+                        source,
+                        &grade::maps(values),
                         &mut released,
                     )),
                     NodeKind::Premult => Ok(pointwise::record(

@@ -176,7 +176,7 @@ fn every_property_the_type_does_not_declare_is_listed_with_how_it_can_be_set() {
     let stops = (panel.rows.iter())
         .find(|row| row.parameter.name == "stops")
         .unwrap();
-    assert_eq!(stops.number, Some("float"));
+    assert_eq!(stops.authored_type, Some("float"));
     assert_eq!(panel.properties.len(), listed.len());
 }
 

@@ -297,6 +297,7 @@ pub(crate) fn frame_map(node: &Node, frame: f64) -> FrameMap {
         NodeKind::Reader
         | NodeKind::Exposure
         | NodeKind::Saturation
+        | NodeKind::Grade
         | NodeKind::Premult
         | NodeKind::Unpremult
         | NodeKind::Merge

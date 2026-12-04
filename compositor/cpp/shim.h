@@ -12,6 +12,7 @@
 #include <QtWidgets/QMainWindow>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QSlider>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -32,6 +33,7 @@ enum class RowKeys : uint8_t;
 struct TimebarData;
 struct TimebarGesture;
 enum class TimebarGestureKind : uint8_t;
+class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLineEdit;
@@ -62,7 +64,12 @@ class ParameterPanel : public QWidget {
     struct Row {
         QString name;
         QLabel *label;
+        // Null for a colour.
         QLineEdit *field;
+        // A colour's R, G and B; null for every other row.
+        std::array<QLineEdit *, 3> components;
+        // A bool's box; null for every other row.
+        QCheckBox *check;
         // Null for a file.
         QSlider *slider;
         // Null for a row that never takes keys; hidden while it takes none.
@@ -71,6 +78,8 @@ class ParameterPanel : public QWidget {
         std::optional<RowKeys> keys;
         // The field's text as last refreshed, which Escape restores.
         QString shown;
+        // The same for each of a colour's fields.
+        std::array<QString, 3> shown_components;
         bool authored;
         RowKind kind;
     };
@@ -81,10 +90,12 @@ class ParameterPanel : public QWidget {
     Row *row(const QString &name);
     // The field's text, if the artist changed it.
     void committed(const QString &name);
+    // One of a colour's fields' text, if the artist changed it.
+    void committed_component(const QString &name, int component);
     // Adds Reset to Default to the menu and pops it up, deleting it once closed.
     void popup_reset_menu(const QString &name, QMenu *menu, const QPoint &at);
     void send(PanelGestureKind kind, const QString &parameter, int tick = 0,
-              const QString &text = QString());
+              const QString &text = QString(), int component = 0);
 
     rust::Fn<void(PanelGesture)> gestures;
     bool refreshing = false;

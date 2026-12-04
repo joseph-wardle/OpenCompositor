@@ -20,7 +20,7 @@
 //! or not.
 
 use open_ng::Point;
-use openusd::gf::Vec2f;
+use openusd::gf::{Vec2f, Vec3d, Vec3f, Vec3h, f16};
 use openusd::sdf::{self, AttributeSpecMut, LayerEdit, PrimSpecMut, Specifier, Variability};
 use openusd::usd::Stage;
 use openusd::vt;
@@ -53,13 +53,8 @@ pub(crate) enum NumberType {
 }
 
 impl NumberType {
-    /// The type an existing attribute keeps, if it is a number.
-    pub(crate) fn of(stage: &Stage, attribute: &sdf::Path) -> Option<NumberType> {
-        let type_name = stage
-            .attribute(attribute.clone())
-            .ok()?
-            .type_name()
-            .ok()??;
+    /// The number type a value type is, if it is one.
+    fn of_type(type_name: &sdf::ValueTypeName) -> Option<NumberType> {
         match type_name.as_str() {
             "double" => Some(NumberType::Double),
             "float" => Some(NumberType::Float),
@@ -79,7 +74,7 @@ impl NumberType {
         match self {
             NumberType::Double => vt::Value::Double(number),
             NumberType::Float => vt::Value::Float(number as f32),
-            NumberType::Half => vt::Value::Half(openusd::gf::f16::from_f64(number)),
+            NumberType::Half => vt::Value::Half(f16::from_f64(number)),
             NumberType::Int => vt::Value::Int(number as i32),
         }
     }
@@ -90,6 +85,86 @@ impl NumberType {
             NumberType::Float => "float",
             NumberType::Half => "half",
             NumberType::Int => "int",
+        }
+    }
+}
+
+/// How a colour is written: the type of the attribute it goes to, so that an attribute authored
+/// as `color3d` stays one, or `color3f` for a new colour.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ColorType {
+    Float,
+    Double,
+    Half,
+}
+
+impl ColorType {
+    /// The colour type a value type is, if it is one. The colour role lives only in the type's
+    /// name, a `float3` and a `color3f` holding the same value, so the names are compared as
+    /// value types, which takes the legacy `Color` as `color3d`.
+    pub(crate) fn of_type(type_name: &sdf::ValueTypeName) -> Option<ColorType> {
+        [ColorType::Float, ColorType::Double, ColorType::Half]
+            .into_iter()
+            .find(|color| color.value_type() == *type_name)
+    }
+
+    fn value_type(self) -> sdf::ValueTypeName {
+        match self {
+            ColorType::Float => sdf::ValueTypeName::COLOR3F,
+            ColorType::Double => sdf::ValueTypeName::COLOR3D,
+            ColorType::Half => sdf::ValueTypeName::COLOR3H,
+        }
+    }
+
+    fn typed(self, [r, g, b]: [f64; 3]) -> vt::Value {
+        match self {
+            ColorType::Float => vt::Value::Vec3f(Vec3f {
+                x: r as f32,
+                y: g as f32,
+                z: b as f32,
+            }),
+            ColorType::Double => vt::Value::Vec3d(Vec3d { x: r, y: g, z: b }),
+            ColorType::Half => vt::Value::Vec3h(Vec3h {
+                x: f16::from_f64(r),
+                y: f16::from_f64(g),
+                z: f16::from_f64(b),
+            }),
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            ColorType::Float => "color3f",
+            ColorType::Double => "color3d",
+            ColorType::Half => "color3h",
+        }
+    }
+}
+
+/// The type an existing attribute keeps when a parameter's value is written to it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum AuthoredType {
+    Number(NumberType),
+    Color(ColorType),
+}
+
+impl AuthoredType {
+    /// The type an existing attribute keeps, if it is a number or a colour.
+    pub(crate) fn of(stage: &Stage, attribute: &sdf::Path) -> Option<AuthoredType> {
+        let type_name = stage
+            .attribute(attribute.clone())
+            .ok()?
+            .type_name()
+            .ok()??;
+        (NumberType::of_type(&type_name).map(AuthoredType::Number))
+            .or_else(|| ColorType::of_type(&type_name).map(AuthoredType::Color))
+    }
+
+    /// The number type, if the attribute's is one.
+    pub(crate) fn number(self) -> Option<NumberType> {
+        match self {
+            AuthoredType::Number(number) => Some(number),
+            AuthoredType::Color(_) => None,
         }
     }
 }
@@ -147,13 +222,13 @@ fn author_position(
     attribute_spec(layer, &path, "float2", Variability::Uniform)?.set_default(value)
 }
 
-/// Sets a parameter's value, as `number` says for a number.
+/// Sets a parameter's value, in the type the attribute has for a number or a colour.
 pub(crate) fn author_value(
     layer: &mut LayerEdit<'_>,
     node: &sdf::Path,
     parameter: &str,
     value: &Value,
-    number: Option<NumberType>,
+    authored: Option<AuthoredType>,
 ) -> Result<(), sdf::AuthoringError> {
     let path = node.append_property(format!("inputs:{parameter}"))?;
     let (type_name, value) = match value {
@@ -165,12 +240,21 @@ pub(crate) fn author_value(
         }
         &Value::Float(number_value) => {
             // An `int` keeps its type only for a whole number it holds.
+            let number = authored.and_then(AuthoredType::number);
             let number = match number.unwrap_or(NumberType::Double) {
                 NumberType::Int if !NumberType::Int.holds(number_value) => NumberType::Double,
                 number => number,
             };
             (number.name(), number.typed(number_value))
         }
+        &Value::Color(color) => {
+            let color_type = match authored {
+                Some(AuthoredType::Color(color_type)) => color_type,
+                _ => ColorType::Float,
+            };
+            (color_type.name(), color_type.typed(color))
+        }
+        &Value::Bool(on) => ("bool", vt::Value::Bool(on)),
     };
     let mut spec = attribute_spec(layer, &path, type_name, Variability::Varying)?;
     if spec
@@ -367,8 +451,8 @@ pub(crate) struct ValueEdit {
     pub(crate) node: sdf::Path,
     pub(crate) parameter: &'static str,
     pub(crate) change: ValueChange,
-    /// The type an existing numeric attribute keeps.
-    pub(crate) number: Option<NumberType>,
+    /// The type an existing numeric or colour attribute keeps.
+    pub(crate) authored: Option<AuthoredType>,
 }
 
 #[derive(Debug)]
@@ -391,10 +475,15 @@ impl ValueEdit {
     pub(crate) fn author(&self, layer: &mut LayerEdit<'_>) -> Result<(), sdf::AuthoringError> {
         let (node, parameter) = (&self.node, self.parameter);
         match &self.change {
-            ValueChange::Set(value) => author_value(layer, node, parameter, value, self.number),
-            &ValueChange::Key { frame, value } => {
-                author_key(layer, node, parameter, frame, value, self.number)
-            }
+            ValueChange::Set(value) => author_value(layer, node, parameter, value, self.authored),
+            &ValueChange::Key { frame, value } => author_key(
+                layer,
+                node,
+                parameter,
+                frame,
+                value,
+                self.authored.and_then(AuthoredType::number),
+            ),
             &ValueChange::RemoveKey { frame } => remove_key(layer, node, parameter, frame),
             ValueChange::Clear => clear_value(layer, node, parameter),
         }
