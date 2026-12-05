@@ -1109,6 +1109,19 @@ void ParameterPanel::rebuild(const PanelData &data) {
             slider->reset = [=, this] { send(PanelGestureKind::Reset, name); };
             return slider;
         };
+        // The row's key button, in the column right of the sliders.
+        auto new_key_button = [=, this] {
+            auto *key = new QToolButton;
+            key->setAutoRaise(true);
+            key->setFocusPolicy(Qt::NoFocus);
+            // Its place stays when it hides, so that the sliders keep one width.
+            QSizePolicy policy = key->sizePolicy();
+            policy.setRetainSizeWhenHidden(true);
+            key->setSizePolicy(policy);
+            connect(key, &QToolButton::clicked, this,
+                    [=, this] { send(PanelGestureKind::KeyToggled, name); });
+            return key;
+        };
         QLineEdit *field = nullptr;
         std::array<QLineEdit *, 3> components{};
         QCheckBox *check = nullptr;
@@ -1137,6 +1150,8 @@ void ParameterPanel::rebuild(const PanelData &data) {
             }
             box->addStretch(1);
             grid->addLayout(box, index, 1, 1, 2);
+            row_key = new_key_button();
+            grid->addWidget(row_key, index, 3);
             // On a line of its own in the float sliders' column, which collapses while the
             // slider is hidden.
             row_slider = new_slider();
@@ -1147,15 +1162,7 @@ void ParameterPanel::rebuild(const PanelData &data) {
             grid->addWidget(field, index, 1);
             row_slider = new_slider();
             grid->addWidget(row_slider, index, 2);
-            row_key = new QToolButton;
-            row_key->setAutoRaise(true);
-            row_key->setFocusPolicy(Qt::NoFocus);
-            // Its place stays when it hides, so that the sliders keep one width.
-            QSizePolicy policy = row_key->sizePolicy();
-            policy.setRetainSizeWhenHidden(true);
-            row_key->setSizePolicy(policy);
-            connect(row_key, &QToolButton::clicked, this,
-                    [=, this] { send(PanelGestureKind::KeyToggled, name); });
+            row_key = new_key_button();
             grid->addWidget(row_key, index, 3);
         } else if (data.kind == RowKind::Frame) {
             field->setFixedWidth(field->fontMetrics().horizontalAdvance(QStringLiteral("-000.0000")) +
