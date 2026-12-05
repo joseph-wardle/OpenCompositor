@@ -1,10 +1,11 @@
 //! `--drag-check IMAGE [TYPE [PARAMETER]] [keyed]`: drags a parameter panel slider with synthetic
 //! mouse events, one pixel each refresh of the viewer's screen, on Reader → a node of TYPE, the
-//! Reader of IMAGE feeding each of the node's inputs. PARAMETER is a Float parameter of the type,
-//! by default its first. A type with no Float parameter gets Reader → Exposure → the node instead,
-//! dragging the Exposure's Stops. Without TYPE it runs every type that computes an image from
-//! one, each in a child process of its own, and fails if any failed. `keyed` gives the dragged
-//! parameter keys first, so that the drag sets a key at the frame.
+//! Reader of IMAGE feeding each of the node's inputs. PARAMETER is a parameter of the type with a
+//! slider, a colour's setting all three components, by default its first Float parameter. A type
+//! with no Float parameter gets Reader → Exposure → the node instead, dragging the Exposure's
+//! Stops. Without TYPE it runs every type that computes an image from one, each in a child process
+//! of its own, and fails if any failed. `keyed` gives the dragged parameter keys first, so that the
+//! drag sets a key at the frame; it is refused on a colour, which takes no keys yet.
 //!
 //! The worker evaluates the latest request and discards the rest, so an edit's latency ends at
 //! the first viewer frame that samples a result from its request or a later one: a superseded
@@ -20,14 +21,15 @@
 
 use std::cell::RefCell;
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use cxx_qt_lib::QString;
 use open_ng::Point;
 use opencompositor_core::{
-    Changes, Command, EvaluationDevice, Event, FloatParameter, FrameTiming, NodeId, NodeKind, Pane,
-    Parameter, ParameterKind, Session, Slot, Timing, Value, Window, node_kinds, resolve,
+    Changes, Command, EvaluationDevice, Event, FrameTiming, NodeId, NodeKind, Pane, Parameter,
+    ParameterKind, Session, Slot, Timing, Value, Window, node_kinds, resolve,
 };
 
 use crate::check::{Durations, Seen, finish, gui_frames, resident_memory};
@@ -77,7 +79,7 @@ pub struct Drag {
 
 #[derive(Clone, Copy, Debug)]
 enum Dragged {
-    /// One of the node's own Float parameters.
+    /// One of the node's own parameters with a slider.
     Own(&'static Parameter),
     /// The Stops of an Exposure between the Reader and the node, which has no Float parameter.
     UpstreamStops,
@@ -85,8 +87,9 @@ enum Dragged {
 
 impl Drag {
     /// The drag named on the command line: a type that computes an image from one, by its name,
-    /// and one of its Float parameters, by default its first. Refused with the choices.
-    pub fn parse(type_name: &str, parameter: Option<&str>) -> Result<Drag, String> {
+    /// and one of its parameters with a slider, by default its first Float. Refused with the
+    /// choices, and keyed on a colour.
+    pub fn parse(type_name: &str, parameter: Option<&str>, keyed: bool) -> Result<Drag, String> {
         let Some(kind) = (draggable_kinds()).find(|kind| kind.node_type().name == type_name) else {
             let names: Vec<&str> = draggable_kinds()
                 .map(|kind| kind.node_type().name)
@@ -99,10 +102,10 @@ impl Drag {
         let Some(name) = parameter else {
             return Ok(Drag::of(kind.clone()));
         };
-        let Some(parameter) = floats(kind).find(|parameter| parameter.name == name) else {
-            let names: Vec<&str> = floats(kind).map(|parameter| parameter.name).collect();
+        let Some(parameter) = sliders(kind).find(|parameter| parameter.name == name) else {
+            let names: Vec<&str> = sliders(kind).map(|parameter| parameter.name).collect();
             return Err(format!(
-                "{} has no Float parameter {name:?}; its Float parameters: {}",
+                "{} has no parameter {name:?} with a slider; its parameters with one: {}",
                 kind.node_type().label,
                 if names.is_empty() {
                     "none".to_owned()
@@ -111,6 +114,13 @@ impl Drag {
                 }
             ));
         };
+        if keyed && matches!(parameter.kind, ParameterKind::Color(_)) {
+            return Err(format!(
+                "{}'s {} is a colour, which takes no keys yet",
+                kind.node_type().label,
+                parameter.label
+            ));
+        }
         Ok(Drag {
             kind: kind.clone(),
             dragged: Dragged::Own(parameter),
@@ -135,10 +145,20 @@ impl Drag {
         }
     }
 
-    fn float(&self) -> &'static FloatParameter {
+    /// The range the dragged parameter's slider covers, in each component of a colour.
+    fn slider(&self) -> &'static RangeInclusive<f64> {
         match &self.parameter().kind {
-            ParameterKind::Float(float) => float,
-            _ => unreachable!("a drag is of a Float parameter"),
+            ParameterKind::Float(float) => &float.slider,
+            ParameterKind::Color(color) => &color.slider,
+            _ => unreachable!("a drag is of a parameter with a slider"),
+        }
+    }
+
+    /// The dragged parameter's value where its slider reads `value`.
+    fn value(&self, value: f64) -> Value {
+        match &self.parameter().kind {
+            ParameterKind::Color(_) => Value::Color([value; 3]),
+            _ => Value::Float(value),
         }
     }
 
@@ -176,6 +196,15 @@ fn draggable_kinds() -> impl Iterator<Item = &'static NodeKind> {
 fn floats(kind: &NodeKind) -> impl Iterator<Item = &'static Parameter> {
     (kind.node_type().parameters.iter())
         .filter(|parameter| matches!(parameter.kind, ParameterKind::Float(_)))
+}
+
+fn sliders(kind: &NodeKind) -> impl Iterator<Item = &'static Parameter> {
+    (kind.node_type().parameters.iter()).filter(|parameter| {
+        matches!(
+            parameter.kind,
+            ParameterKind::Float(_) | ParameterKind::Color(_)
+        )
+    })
 }
 
 struct Check {
@@ -437,7 +466,7 @@ fn setup(_: usize) {
         if keyed {
             // From the slider's middle, since the drag ends at its maximum, and a drag back to
             // the key's value is no step.
-            let slider = &drag.float().slider;
+            let slider = drag.slider();
             let middle = (slider.start() + slider.end()) / 2.0;
             session
                 .set_value(dragged, parameter, Value::Float(middle))
@@ -451,7 +480,7 @@ fn setup(_: usize) {
         }
         if let Some(&first) = tuning(&drag.kind).warm_up.first() {
             session
-                .set_value(dragged, parameter, Value::Float(first))
+                .set_value(dragged, parameter, drag.value(first))
                 .expect("the warm-up is within the limits");
         }
         session
@@ -496,7 +525,7 @@ fn wait_for_image(tries: usize) {
         if shown < warm_up.len() {
             crate::edit(|session| {
                 session
-                    .set_value(node, parameter, Value::Float(warm_up[shown]))
+                    .set_value(node, parameter, drag.value(warm_up[shown]))
                     .expect("the warm-up is within the limits")
             });
             with(|check| check.marked = crate::latest_job());

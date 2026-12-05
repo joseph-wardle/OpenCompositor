@@ -105,8 +105,10 @@ fn main() {
             let names: Option<Vec<&str>> = rest.iter().map(|name| name.to_str()).collect();
             let parsed = match names.as_deref() {
                 Some([]) => drag::run_all(&absolute(image), device, keyed),
-                Some(&[type_name]) => drag::Drag::parse(type_name, None),
-                Some(&[type_name, parameter]) => drag::Drag::parse(type_name, Some(parameter)),
+                Some(&[type_name]) => drag::Drag::parse(type_name, None, keyed),
+                Some(&[type_name, parameter]) => {
+                    drag::Drag::parse(type_name, Some(parameter), keyed)
+                }
                 _ => usage(),
             };
             match parsed {
