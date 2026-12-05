@@ -17,7 +17,9 @@ use openusd::vt;
 use crate::author::{COMP_TYPE, ColorType, OUTPUT, POSITION};
 use crate::network::{InputSlot, MAX_SLOTS, Network, Node, NodeId, Timeline, TimelineError};
 use crate::nodes::NodeKind;
-use crate::parameter::{Number, Parameter, ParameterKind, Samples, Value, describe, validate};
+use crate::parameter::{
+    Color, Number, Parameter, ParameterKind, Samples, Value, describe, validate,
+};
 
 const IN_CYCLE: &str = "takes its own image, through a cycle of wires";
 
@@ -267,7 +269,7 @@ impl Compiler {
 
     fn read_timeline(&mut self, stage: &Stage) {
         let authored = |field: &str| match stage.stage_metadata(field) {
-            Ok(Some(value)) => number(&value),
+            Ok(Some(value)) => number(&value).map(Number::value),
             _ => None,
         };
         let default = Timeline::default();
@@ -358,7 +360,7 @@ impl Compiler {
                         Value::File(Path::new(asset.authored_path.as_str()).into())
                     }
                     (ParameterKind::Float(_) | ParameterKind::Frame { .. }, value) => {
-                        match number(value) {
+                        match number(value).map(Number::value) {
                             Some(number) => Value::Float(number),
                             None => {
                                 node.refuse(wrong_type(parameter.label, &attribute, "a number"));
@@ -376,7 +378,7 @@ impl Compiler {
                         continue;
                     }
                     (ParameterKind::Color(_), value) => match color(&attribute, value) {
-                        Some(color) => Value::Color(color),
+                        Some(color) => Value::Color(color.value()),
                         None => {
                             node.refuse(wrong_type(parameter.label, &attribute, "a colour"));
                             continue;
@@ -548,26 +550,26 @@ fn node_kind(prim: &openusd::usd::Prim) -> Option<NodeKind> {
     NodeKind::of_type(prim.type_name().ok()??.as_str())
 }
 
-/// A number of any type a `double` parameter reads.
-fn number(value: &vt::Value) -> Option<f64> {
+/// A number of any type a `double` parameter reads, in its own type.
+fn number(value: &vt::Value) -> Option<Number> {
     match *value {
-        vt::Value::Double(number) => Some(number),
-        vt::Value::Float(number) => Some(f64::from(number)),
-        vt::Value::Half(number) => Some(f64::from(number)),
-        vt::Value::Int(number) => Some(f64::from(number)),
+        vt::Value::Double(number) => Some(Number::Double(number)),
+        vt::Value::Float(number) => Some(Number::Float(number)),
+        vt::Value::Half(number) => Some(Number::Half(number)),
+        vt::Value::Int(number) => Some(Number::Int(number)),
         _ => None,
     }
 }
 
-/// A colour parameter's value, R, G and B, if the attribute is typed a colour: a `float3` or a
-/// `vector3f` holds the same triple in another role, and is refused, as USD and MaterialX keep
-/// role.
-fn color(attribute: &Attribute, value: &vt::Value) -> Option<[f64; 3]> {
+/// A colour parameter's value, R, G and B in its own type, if the attribute is typed a colour:
+/// a `float3` or a `vector3f` holds the same triple in another role, and is refused, as USD and
+/// MaterialX keep role.
+fn color(attribute: &Attribute, value: &vt::Value) -> Option<Color> {
     ColorType::of_type(&attribute.type_name().ok()??)?;
     match *value {
-        vt::Value::Vec3f(color) => Some([color.x, color.y, color.z].map(f64::from)),
-        vt::Value::Vec3d(color) => Some([color.x, color.y, color.z]),
-        vt::Value::Vec3h(color) => Some([color.x, color.y, color.z].map(f64::from)),
+        vt::Value::Vec3f(color) => Some(Color::Float([color.x, color.y, color.z])),
+        vt::Value::Vec3d(color) => Some(Color::Double([color.x, color.y, color.z])),
+        vt::Value::Vec3h(color) => Some(Color::Half([color.x, color.y, color.z])),
         _ => None,
     }
 }
@@ -624,34 +626,47 @@ fn samples(
     attribute: &Attribute,
 ) -> Result<Option<Samples>, String> {
     let label = parameter.label;
-    if !parameter.kind.takes_keys() {
-        return Err(format!(
-            "{label} is animated, which this version cannot evaluate for a {}",
-            kind.node_type().label
-        ));
-    }
-    let composed = (attribute.time_samples().ok().flatten()).unwrap_or_default();
-    let mut samples = Vec::with_capacity(composed.len());
-    for (time, value) in composed {
-        let sample = match value {
-            vt::Value::ValueBlock | vt::Value::None => None,
-            vt::Value::Double(number) => Some(Number::Double(number)),
-            vt::Value::Float(number) => Some(Number::Float(number)),
-            vt::Value::Half(number) => Some(Number::Half(number)),
-            vt::Value::Int(number) => Some(Number::Int(number)),
-            _ => return Err(wrong_type(label, attribute, "a number")),
-        };
-        if let Some(number) = sample {
-            validate(
-                kind.node_type().parameters,
-                parameter.name,
-                Value::Float(number.value()),
-            )
-            .map_err(|error| format!("{label} at frame {time}: {error}"))?;
+    match parameter.kind {
+        ParameterKind::Float(_) => checked_samples(kind, parameter, attribute, |value| {
+            let number = number(value).ok_or_else(|| wrong_type(label, attribute, "a number"))?;
+            Ok((number, Value::Float(number.value())))
+        })
+        .map(Samples::numbers),
+        ParameterKind::Color(_) => checked_samples(kind, parameter, attribute, |value| {
+            let color =
+                color(attribute, value).ok_or_else(|| wrong_type(label, attribute, "a colour"))?;
+            Ok((color, Value::Color(color.value())))
+        })
+        .map(Samples::colors),
+        ParameterKind::Frame { .. } | ParameterKind::File | ParameterKind::Bool { .. } => {
+            Err(format!(
+                "{label} is animated, which this version cannot evaluate for a {}",
+                kind.node_type().label
+            ))
         }
-        samples.push((time, sample));
     }
-    Ok(Samples::new(samples))
+}
+
+/// An attribute's composed samples, each read as one of the parameter's, with the value it is,
+/// and checked as that value of the parameter.
+fn checked_samples<T>(
+    kind: &NodeKind,
+    parameter: &'static Parameter,
+    attribute: &Attribute,
+    read: impl Fn(&vt::Value) -> Result<(T, Value), String>,
+) -> Result<Vec<(f64, Option<T>)>, String> {
+    let composed = (attribute.time_samples().ok().flatten()).unwrap_or_default();
+    (composed.into_iter())
+        .map(|(time, value)| {
+            if matches!(value, vt::Value::ValueBlock | vt::Value::None) {
+                return Ok((time, None));
+            }
+            let (sample, value) = read(&value)?;
+            validate(kind.node_type().parameters, parameter.name, value)
+                .map_err(|error| format!("{} at frame {time}: {error}", parameter.label))?;
+            Ok((time, Some(sample)))
+        })
+        .collect()
 }
 
 fn wrong_type(label: &str, attribute: &Attribute, wanted: &str) -> String {

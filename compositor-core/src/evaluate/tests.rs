@@ -337,7 +337,7 @@ fn a_keyed_parameter_upstream_of_a_time_offset_resolves_at_the_mapped_frame() {
     let mut keyed = exposure(None);
     let samples =
         [(0.0, 0.0), (20.0, 2.0)].map(|(frame, stops)| (frame, Some(Number::Double(stops))));
-    keyed.animate("stops", Samples::new(samples.into()).unwrap());
+    keyed.animate("stops", Samples::numbers(samples.into()).unwrap());
     let network = graph(
         [
             reader("a.exr"),
