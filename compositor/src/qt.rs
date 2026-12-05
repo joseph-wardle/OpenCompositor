@@ -176,9 +176,11 @@ pub mod ffi {
         components: [QString; 3],
         /// Bool only: whether the box is checked.
         checked: bool,
-        /// Float only: the slider's positions from 0, and where it is.
+        /// Float and Color: the slider's positions from 0, and where it is.
         ticks: i32,
         tick: i32,
+        /// Color only: whether R, G and B are equal as shown, which shows the slider.
+        grey: bool,
         /// Property only: whether a value can be typed, and whether evaluation ignores it. A
         /// connection is never typed into.
         editable: bool,
@@ -230,8 +232,12 @@ pub mod ffi {
         tick: i32,
         /// What was typed, into a field of either kind or the name.
         text: QString,
-        /// Which of a colour's fields was typed into: R 0, G 1, B 2.
+        /// Which of a colour's fields was typed into or dragged: R 0, G 1, B 2.
         component: i32,
+        /// For a field drag, the pixels across since the last move, and the power of ten each
+        /// pixel's step is shifted by: 1 with Shift, −1 with Ctrl.
+        pixels: i32,
+        shift: i32,
     }
 
     #[derive(Debug)]
@@ -241,6 +247,10 @@ pub mod ffi {
         Dragged,
         DragEnded,
         DragCancelled,
+        /// A number field dragged across from its first pixel, which begins the edit, as
+        /// DragBegan does; the slider's DragEnded and DragCancelled end it.
+        FieldDragBegan,
+        FieldDragged,
         Typed,
         Reset,
         Browse,

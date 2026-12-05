@@ -70,7 +70,7 @@ class ParameterPanel : public QWidget {
         std::array<QLineEdit *, 3> components;
         // A bool's box; null for every other row.
         QCheckBox *check;
-        // Null for a file.
+        // A float's or a colour's; null for every other row.
         QSlider *slider;
         // Null for a row that never takes keys; hidden while it takes none.
         QToolButton *key;
@@ -83,7 +83,7 @@ class ParameterPanel : public QWidget {
         bool authored;
         RowKind kind;
     };
-    // Whether the rows shown are those `data` names, with the same labels and kinds.
+    // Whether the rows shown are those `data` names, with the same kinds.
     bool same_rows(const PanelData &data) const;
     void rebuild(const PanelData &data);
     void refresh(Row &row, const PanelRow &data);
@@ -95,7 +95,8 @@ class ParameterPanel : public QWidget {
     // Adds Reset to Default to the menu and pops it up, deleting it once closed.
     void popup_reset_menu(const QString &name, QMenu *menu, const QPoint &at);
     void send(PanelGestureKind kind, const QString &parameter, int tick = 0,
-              const QString &text = QString(), int component = 0);
+              const QString &text = QString(), int component = 0, int pixels = 0,
+              int shift = 0);
 
     rust::Fn<void(PanelGesture)> gestures;
     bool refreshing = false;

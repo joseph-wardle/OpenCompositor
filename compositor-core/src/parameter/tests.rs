@@ -4,7 +4,7 @@ use std::path::Path;
 use open_ng::Point;
 
 use super::*;
-use crate::nodes::NodeKind;
+use crate::nodes::{NodeKind, node_kinds};
 
 fn exposure() -> Node {
     Node::new(NodeKind::Exposure, "Exposure", Point { x: 0.0, y: 0.0 })
@@ -18,14 +18,9 @@ fn stops(node: &Node) -> Option<Value> {
     resolve(node, 1.0).get("stops").cloned()
 }
 
-/// Every built-in node type at every version.
-fn built_in() -> [NodeKind; 2] {
-    [NodeKind::Reader, NodeKind::Exposure]
-}
-
 #[test]
 fn built_in_descriptions_are_consistent() {
-    for kind in built_in() {
+    for kind in node_kinds() {
         let parameters = kind.node_type().parameters;
         let names: HashSet<_> = parameters.iter().map(|parameter| parameter.name).collect();
         assert_eq!(names.len(), parameters.len(), "{kind:?}: names repeat");
@@ -40,20 +35,31 @@ fn built_in_descriptions_are_consistent() {
                     parameter.name
                 );
             }
-            let ParameterKind::Float(float) = &parameter.kind else {
-                continue;
+            let (defaults, slider, limits) = match &parameter.kind {
+                ParameterKind::Float(float) => (
+                    std::slice::from_ref(&float.default),
+                    &float.slider,
+                    &float.limits,
+                ),
+                ParameterKind::Color(color) => (&color.default[..], &color.slider, &color.limits),
+                ParameterKind::Frame { .. } | ParameterKind::File | ParameterKind::Bool { .. } => {
+                    continue;
+                }
             };
-            let limits = &float.limits;
             assert!(
                 limits.start().is_finite() && limits.end().is_finite() && !limits.is_empty(),
                 "{}",
                 parameter.name
             );
-            assert!(limits.contains(&float.default), "{}", parameter.name);
             assert!(
-                !float.slider.is_empty()
-                    && limits.contains(float.slider.start())
-                    && limits.contains(float.slider.end()),
+                defaults.iter().all(|default| limits.contains(default)),
+                "{}",
+                parameter.name
+            );
+            assert!(
+                !slider.is_empty()
+                    && limits.contains(slider.start())
+                    && limits.contains(slider.end()),
                 "{}",
                 parameter.name
             );
