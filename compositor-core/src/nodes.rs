@@ -18,6 +18,8 @@ use open_ng::Color;
 use crate::network::InputSlot;
 use crate::parameter::Parameter;
 
+/// A closed set, with one evaluation arm per kind on each device rather than a table of functions
+/// or trait objects. Not `Copy`, though every kind so far could be: a plugin's kind may carry data.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NodeKind {
     Reader,

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use open_ng::{Button, InputEvent, Modifiers, PhysicalPoint, Point};
 
+use crate::details::{lacks, warnings};
 use crate::evaluate::{EvalError, ResultKey, result_key};
 use crate::files::{Pattern, Scan, Scanner, readings};
 use crate::gpu::{
@@ -16,8 +17,7 @@ use crate::gpu::{
     ViewerFrame,
 };
 use crate::image::Window;
-use crate::network::{Missing, NodeId, Slot, alpha_mismatches, missing};
-use crate::nodes::Expects;
+use crate::network::{NodeId, Slot};
 use crate::panel::Panel;
 use crate::parameter::{Value, ValueError};
 use crate::playback::{
@@ -1987,60 +1987,9 @@ impl App {
             _ => details.push("updating…".to_owned()),
         }
         let (files, frame) = (self.session.files(), self.session.frame());
-        let name = |id| network.node(id).expect("upstream nodes exist").name();
-        for (id, what) in missing(network, viewed) {
-            let (label, lack) = match what {
-                Missing::Input(input) => (input.label, "is not connected"),
-                Missing::File(parameter) => (parameter.label, "is not set"),
-                Missing::Refused(problem) => {
-                    details.push(if id == viewed {
-                        problem.to_string()
-                    } else {
-                        format!("{}: {problem}", name(id))
-                    });
-                    continue;
-                }
-            };
-            details.push(if id == viewed {
-                format!("{label} {lack}")
-            } else {
-                format!("{label} of {} {lack}", name(id))
-            });
-        }
-        for (id, slot, expects) in alpha_mismatches(network, viewed) {
-            let consumer = network.node(id).expect("upstream nodes exist");
-            let input = (consumer.kind.node_type().inputs.iter())
-                .find(|input| input.name == slot.input)
-                .expect("a mismatch is on one of the type's inputs");
-            let label = match slot.slot {
-                0 => input.label.to_owned(),
-                slot => format!("{} {slot}", input.label),
-            };
-            let state = match expects {
-                Expects::Premultiplied => "is straight",
-                Expects::Straight => "is already premultiplied",
-                Expects::Either => unreachable!("an input taking either state meets it"),
-            };
-            details.push(if id == viewed {
-                format!("{label} {state}")
-            } else {
-                format!("{label} of {} {state}", name(id))
-            });
-        }
-        for (id, reading) in readings(network, files, viewed, frame) {
-            let Some(read) = reading.held() else {
-                continue;
-            };
-            let detail = if id == viewed {
-                format!("holds frame {read}")
-            } else {
-                format!("{} holds frame {read}", name(id))
-            };
-            // A Reader asked for two frames past one end holds the same frame at both.
-            if !details.contains(&detail) {
-                details.push(detail);
-            }
-        }
+        let lacks = lacks(network, viewed);
+        let warnings = warnings(network, files, viewed, frame);
+        details.extend(lacks.iter().chain(&warnings).map(ToString::to_string));
         if details.is_empty() {
             details.push("empty".to_owned());
         }
