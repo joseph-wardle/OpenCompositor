@@ -4,8 +4,8 @@
 //! slider, a colour's setting all three components, by default its first Float parameter. A type
 //! with no Float parameter gets Reader → Exposure → the node instead, dragging the Exposure's
 //! Stops. Without TYPE it runs every type that computes an image from one, each in a child process
-//! of its own, and fails if any failed. `keyed` gives the dragged parameter keys first, so that the
-//! drag sets a key at the frame; it is refused on a colour, which takes no keys yet.
+//! of its own, and fails if any failed. `keyed` first sets a key at the frame with the dragged row's
+//! key button, as the artist does, so that the drag sets the key.
 //!
 //! The worker evaluates the latest request and discards the rest, so an edit's latency ends at
 //! the first viewer frame that samples a result from its request or a later one: a superseded
@@ -28,8 +28,8 @@ use std::time::{Duration, Instant};
 use cxx_qt_lib::QString;
 use open_ng::Point;
 use opencompositor_core::{
-    Changes, Command, EvaluationDevice, Event, FrameTiming, NodeId, NodeKind, Pane, Parameter,
-    ParameterKind, Session, Slot, Timing, Value, Window, node_kinds, resolve,
+    Changes, Command, EvaluationDevice, Event, FrameTiming, KeyState, NodeId, NodeKind, Pane,
+    Parameter, ParameterKind, Session, Slot, Timing, Value, Window, node_kinds, resolve,
 };
 
 use crate::check::{Durations, Seen, finish, gui_frames, resident_memory};
@@ -88,8 +88,8 @@ enum Dragged {
 impl Drag {
     /// The drag named on the command line: a type that computes an image from one, by its name,
     /// and one of its parameters with a slider, by default its first Float. Refused with the
-    /// choices, and keyed on a colour.
-    pub fn parse(type_name: &str, parameter: Option<&str>, keyed: bool) -> Result<Drag, String> {
+    /// choices.
+    pub fn parse(type_name: &str, parameter: Option<&str>) -> Result<Drag, String> {
         let Some(kind) = (draggable_kinds()).find(|kind| kind.node_type().name == type_name) else {
             let names: Vec<&str> = draggable_kinds()
                 .map(|kind| kind.node_type().name)
@@ -114,13 +114,6 @@ impl Drag {
                 }
             ));
         };
-        if keyed && matches!(parameter.kind, ParameterKind::Color(_)) {
-            return Err(format!(
-                "{}'s {} is a colour, which takes no keys yet",
-                kind.node_type().label,
-                parameter.label
-            ));
-        }
         Ok(Drag {
             kind: kind.clone(),
             dragged: Dragged::Own(parameter),
@@ -210,7 +203,8 @@ fn sliders(kind: &NodeKind) -> impl Iterator<Item = &'static Parameter> {
 struct Check {
     image: PathBuf,
     drag: Drag,
-    /// Whether the dragged parameter has keys, so that the drag sets one at the frame.
+    /// Whether the dragged parameter has a key at the frame, set with its button, which the
+    /// drag sets.
     keyed: bool,
     device: EvaluationDevice,
     /// The chain's nodes, from the Reader, the last the node whose slider is dragged.
@@ -469,14 +463,8 @@ fn setup(_: usize) {
             let slider = drag.slider();
             let middle = (slider.start() + slider.end()) / 2.0;
             session
-                .set_value(dragged, parameter, Value::Float(middle))
+                .set_value(dragged, parameter, drag.value(middle))
                 .expect("the slider is within the limits");
-            // A key here and one ten frames on, so that the drag keys this frame.
-            let frame = session.frame();
-            for at in [frame + 10.0, frame] {
-                session.set_frame(at).expect("the frame is finite");
-                (session.toggle_key(dragged, parameter)).expect("the parameter takes keys");
-            }
         }
         if let Some(&first) = tuning(&drag.kind).warm_up.first() {
             session
@@ -546,8 +534,23 @@ fn wait_for_image(tries: usize) {
 }
 
 fn begin() {
-    let dragged = with(|check| check.drag.parameter());
+    let (dragged, node, keyed) = with(|check| {
+        let node = *check.nodes.last().expect("set up");
+        (check.drag.parameter(), node, check.keyed)
+    });
     let (parameter, label) = (dragged.name, dragged.label);
+    if keyed {
+        // SAFETY: the panel lives as long as its dock, until the main window is destroyed after
+        // the event loop.
+        let clicked =
+            unsafe { ffi::click_key_button(crate::widgets().panel, &QString::from(parameter)) };
+        let state = crate::read_app(|app| app.session().key_state(node, parameter));
+        if !clicked || state != Ok(KeyState::Keyed { here: true }) {
+            return report(vec![format!(
+                "{label}'s key button (shown: {clicked}) left the parameter {state:?}"
+            )]);
+        }
+    }
     // SAFETY: the panel lives as long as its dock, until the main window is destroyed after the
     // event loop; the slider until the panel shows another node, which nothing selects here.
     let slider = unsafe { ffi::panel_slider(crate::widgets().panel, &QString::from(parameter)) };

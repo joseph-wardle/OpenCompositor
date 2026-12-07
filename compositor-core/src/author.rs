@@ -167,6 +167,14 @@ impl AuthoredType {
             AuthoredType::Color(_) => None,
         }
     }
+
+    /// The colour type, if the attribute's is one.
+    fn color(self) -> Option<ColorType> {
+        match self {
+            AuthoredType::Color(color) => Some(color),
+            AuthoredType::Number(_) => None,
+        }
+    }
 }
 
 /// Defines a node's prim with its position and its output.
@@ -248,10 +256,8 @@ pub(crate) fn author_value(
             (number.name(), number.typed(number_value))
         }
         &Value::Color(color) => {
-            let color_type = match authored {
-                Some(AuthoredType::Color(color_type)) => color_type,
-                _ => ColorType::Float,
-            };
+            let color_type = authored.and_then(AuthoredType::color);
+            let color_type = color_type.unwrap_or(ColorType::Float);
             (color_type.name(), color_type.typed(color))
         }
         &Value::Bool(on) => ("bool", vt::Value::Bool(on)),
@@ -282,20 +288,30 @@ fn clear_value(
     remove_bare_declaration(layer, &path)
 }
 
-/// Sets a parameter's time sample at a frame, in the type the attribute has, or `double` for a
-/// new one. The type must hold the number: nothing is retyped under samples.
+/// Sets a parameter's time sample at a frame, in the type the attribute has, or for a new one
+/// `double` or `color3f`. The type must hold the number: nothing is retyped under samples.
 fn author_key(
     layer: &mut LayerEdit<'_>,
     node: &sdf::Path,
     parameter: &str,
     frame: f64,
-    value: f64,
-    number: Option<NumberType>,
+    value: KeyValue,
+    authored: Option<AuthoredType>,
 ) -> Result<(), sdf::AuthoringError> {
     let path = node.append_property(format!("inputs:{parameter}"))?;
-    let number = number.unwrap_or(NumberType::Double);
-    attribute_spec(layer, &path, number.name(), Variability::Varying)?
-        .set_time_sample(frame, number.typed(value))
+    let (type_name, value) = match value {
+        KeyValue::Number(number) => {
+            let number_type = authored.and_then(AuthoredType::number);
+            let number_type = number_type.unwrap_or(NumberType::Double);
+            (number_type.name(), number_type.typed(number))
+        }
+        KeyValue::Color(color) => {
+            let color_type = authored.and_then(AuthoredType::color);
+            let color_type = color_type.unwrap_or(ColorType::Float);
+            (color_type.name(), color_type.typed(color))
+        }
+    };
+    attribute_spec(layer, &path, type_name, Variability::Varying)?.set_time_sample(frame, value)
 }
 
 /// Removes a parameter's time sample at a frame, and with the last of them the samples, as
@@ -462,7 +478,7 @@ pub(crate) enum ValueChange {
     /// A time sample at a frame.
     Key {
         frame: f64,
-        value: f64,
+        value: KeyValue,
     },
     RemoveKey {
         frame: f64,
@@ -471,19 +487,32 @@ pub(crate) enum ValueChange {
     Clear,
 }
 
+/// The value of a key, of a kind that takes keys.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum KeyValue {
+    Number(f64),
+    Color([f64; 3]),
+}
+
+impl KeyValue {
+    /// The key a value would be, if its kind takes keys.
+    pub(crate) fn of(value: &Value) -> Option<KeyValue> {
+        match *value {
+            Value::Float(number) => Some(KeyValue::Number(number)),
+            Value::Color(color) => Some(KeyValue::Color(color)),
+            Value::File(_) | Value::Bool(_) => None,
+        }
+    }
+}
+
 impl ValueEdit {
     pub(crate) fn author(&self, layer: &mut LayerEdit<'_>) -> Result<(), sdf::AuthoringError> {
         let (node, parameter) = (&self.node, self.parameter);
         match &self.change {
             ValueChange::Set(value) => author_value(layer, node, parameter, value, self.authored),
-            &ValueChange::Key { frame, value } => author_key(
-                layer,
-                node,
-                parameter,
-                frame,
-                value,
-                self.authored.and_then(AuthoredType::number),
-            ),
+            &ValueChange::Key { frame, value } => {
+                author_key(layer, node, parameter, frame, value, self.authored)
+            }
             &ValueChange::RemoveKey { frame } => remove_key(layer, node, parameter, frame),
             ValueChange::Clear => clear_value(layer, node, parameter),
         }

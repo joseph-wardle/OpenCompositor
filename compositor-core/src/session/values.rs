@@ -6,7 +6,7 @@ use std::path::{Component, Path};
 use openusd::sdf;
 
 use super::{Changes, EditError, EditInProgress, Session};
-use crate::author::{AuthoredType, ValueChange, ValueEdit};
+use crate::author::{AuthoredType, KeyValue, ValueChange, ValueEdit};
 use crate::compile::{Animation, animation};
 use crate::network::NodeId;
 use crate::parameter::{ParameterKind, Value, ValueError, describe, resolve};
@@ -103,8 +103,9 @@ impl Session {
         let (label, change) = if state == (KeyState::Keyed { here: true }) {
             ("Remove Key", ValueChange::RemoveKey { frame: self.frame })
         } else {
-            let value = (resolve(shown, self.frame).float(described.name))
-                .expect("a parameter that takes keys has a value at every frame");
+            let value = (resolve(shown, self.frame).get(described.name))
+                .and_then(KeyValue::of)
+                .expect("a parameter that takes keys has a number or colour at every frame");
             let frame = self.frame;
             ("Set Key", ValueChange::Key { frame, value })
         };
@@ -204,6 +205,12 @@ impl Session {
                     return Err(invalid(ValueError::NotInt));
                 }
                 let frame = self.frame;
+                let value = KeyValue::Number(value);
+                ValueChange::Key { frame, value }
+            }
+            (Animation::Samples, Some(&Value::Color(color))) => {
+                let frame = self.frame;
+                let value = KeyValue::Color(color);
                 ValueChange::Key { frame, value }
             }
             (_, Some(value)) => ValueChange::Set(value.clone()),

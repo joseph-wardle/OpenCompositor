@@ -2,6 +2,8 @@
 
 use std::fs;
 
+use openusd::gf::{Vec3d, Vec3f};
+use openusd::sdf;
 use openusd::usd::TimeCode;
 use openusd::vt;
 
@@ -10,7 +12,7 @@ use crate::evaluate::result_key;
 use crate::fixtures::directory;
 use crate::network::{Changes, NodeId};
 use crate::panel::{Panel, ValueState};
-use crate::parameter::{Value, ValueError, resolve};
+use crate::parameter::{Color, Samples, Value, ValueError, resolve};
 use crate::session::{EditError, KeyState, Session};
 
 const SHOT: &str = r#"#usda 1.0
@@ -95,6 +97,26 @@ def OcComp "Comp"
     {
         double inputs:mix.timeSamples = { 0: 0.1, 3: 1 }
     }
+
+    def OcGrade "ColorDouble"
+    {
+        color3d inputs:blackpoint.timeSamples = { 1: (0, 0.1, -2), 11: (10, 0.7, 3.3), 12: (-3.3, 1, 0) }
+    }
+
+    def OcGrade "ColorFloat"
+    {
+        color3f inputs:blackpoint.timeSamples = { 1: (0.1, 0.2, 0.3), 11: (10.7, -1.3, 2) }
+    }
+
+    def OcGrade "ColorHalf"
+    {
+        color3h inputs:blackpoint.timeSamples = { 1: (0.1, 0.2, 0.3), 11: (10.7, -1.3, 2) }
+    }
+
+    def OcGrade "ColorMixed"
+    {
+        color3f inputs:blackpoint.timeSamples = { 1: (0.1, 0.2, 0.3), 11: (10.7, -1.3, 2), 21: (1, 1, 1) }
+    }
 }
 "#;
 
@@ -143,39 +165,93 @@ fn shot(name: &str) -> Session {
     Session::open(&file).unwrap()
 }
 
-/// The node's one parameter as evaluation reads it at a frame.
-fn resolved(session: &Session, id: NodeId, frame: f64) -> f64 {
+/// The node's first parameter as evaluation reads it at a frame.
+fn resolved_value(session: &Session, id: NodeId, frame: f64) -> Value {
     let node = session.network().node(id).unwrap();
     let parameter = node.kind.node_type().parameters[0].name;
-    resolve(node, frame).float(parameter).unwrap()
+    resolve(node, frame).get(parameter).unwrap().clone()
+}
+
+/// The same, of a number.
+fn resolved(session: &Session, id: NodeId, frame: f64) -> f64 {
+    match resolved_value(session, id, frame) {
+        Value::Float(number) => number,
+        other => panic!("{other:?}"),
+    }
 }
 
 /// The same as the crate reads it from the stage, an absent value being the parameter's default.
-fn read(session: &Session, id: NodeId, frame: f64) -> f64 {
+fn read(session: &Session, id: NodeId, frame: f64) -> Value {
     let node = session.network().node(id).unwrap();
     let parameter = &node.kind.node_type().parameters[0];
-    let path = (session.path(id))
-        .append_property(format!("inputs:{}", parameter.name))
-        .unwrap();
-    let attribute = session.stage.attribute(path).unwrap();
+    let attribute = session.stage.attribute(attribute(session, id)).unwrap();
     match attribute.get_at::<vt::Value>(TimeCode::new(frame)).unwrap() {
-        Some(vt::Value::Double(number)) => number,
-        Some(vt::Value::Float(number)) => f64::from(number),
-        Some(vt::Value::Half(number)) => f64::from(number),
-        Some(vt::Value::Int(number)) => f64::from(number),
-        None => match parameter.kind.default_value() {
-            Some(crate::parameter::Value::Float(default)) => default,
-            other => panic!("{other:?}"),
-        },
+        Some(vt::Value::Double(number)) => Value::Float(number),
+        Some(vt::Value::Float(number)) => Value::Float(f64::from(number)),
+        Some(vt::Value::Half(number)) => Value::Float(f64::from(number)),
+        Some(vt::Value::Int(number)) => Value::Float(f64::from(number)),
+        Some(vt::Value::Vec3d(color)) => Value::Color([color.x, color.y, color.z]),
+        Some(vt::Value::Vec3f(color)) => Value::Color([color.x, color.y, color.z].map(f64::from)),
+        Some(vt::Value::Vec3h(color)) => Value::Color([color.x, color.y, color.z].map(f64::from)),
+        None => parameter.kind.default_value().unwrap(),
         Some(other) => panic!("{other:?}"),
     }
 }
 
+/// The attribute of the node's first parameter.
+fn attribute(session: &Session, id: NodeId) -> sdf::Path {
+    let node = session.network().node(id).unwrap();
+    let parameter = node.kind.node_type().parameters[0].name;
+    (session.path(id))
+        .append_property(format!("inputs:{parameter}"))
+        .unwrap()
+}
+
 #[test]
 fn every_value_resolves_at_every_frame_as_the_crate_reads_it() {
-    let session = shot("parity");
+    let mut session = shot("parity");
+    // A `color3d` sample between two of a `color3f`, which the crate holds from each to the
+    // next. Text and the crate's authoring give each sample the declared type, so the layer's
+    // field is written whole, as `SdfLayer::SetField` does.
+    let mixed = attribute(&session, named(&session, "ColorMixed"));
+    let float = |[x, y, z]: [f32; 3]| vt::Value::Vec3f(Vec3f { x, y, z });
+    let samples = vec![
+        (1.0, float([0.1, 0.2, 0.3])),
+        (
+            11.0,
+            vt::Value::Vec3d(Vec3d {
+                x: 10.7,
+                y: -1.3,
+                z: 2.0,
+            }),
+        ),
+        (21.0, float([1.0, 1.0, 1.0])),
+    ];
+    session.commit("Mix", |layer| {
+        let field = sdf::FieldKey::TimeSamples.as_str();
+        (layer.data_mut()).set_field(&mixed, field, vt::Value::TimeSamples(samples));
+        Ok(())
+    });
+    let node = session
+        .network()
+        .node(named(&session, "ColorMixed"))
+        .unwrap();
+    let Some(Samples::Colors(colors)) = node.samples("blackpoint") else {
+        panic!("{:?}", node.samples("blackpoint"));
+    };
+    assert!(
+        matches!(
+            colors[..],
+            [
+                (_, Some(Color::Float(_))),
+                (_, Some(Color::Double(_))),
+                (_, Some(Color::Float(_)))
+            ]
+        ),
+        "{colors:?}"
+    );
     let nodes: Vec<NodeId> = session.network().nodes().map(|(id, _)| id).collect();
-    assert_eq!(nodes.len(), 15);
+    assert_eq!(nodes.len(), 19);
     // Eighths of a frame from before the first sample to after the last, and a few that no
     // binary fraction lands on.
     let frames = (-32..=600).map(|eighth| f64::from(eighth) / 8.0).chain([
@@ -194,9 +270,10 @@ fn every_value_resolves_at_every_frame_as_the_crate_reads_it() {
                 None,
                 "{name}"
             );
+            // Values compare by their bits.
             assert_eq!(
-                resolved(&session, id, frame).to_bits(),
-                read(&session, id, frame).to_bits(),
+                resolved_value(&session, id, frame),
+                read(&session, id, frame),
                 "{name} at {frame}"
             );
         }
@@ -263,6 +340,16 @@ def OcComp "Comp"
     {
         double inputs:stops.timeSamples = { 1: 0, 11: inf }
     }
+
+    def OcGrade "Point"
+    {
+        float3 inputs:gain.timeSamples = { 1: (1, 1, 1) }
+    }
+
+    def OcGrade "GammaBeyondLimits"
+    {
+        color3f inputs:gamma.timeSamples = { 1: (1, 1, 1), 11: (1, 0, 1) }
+    }
 }
 "#;
 
@@ -286,6 +373,11 @@ fn a_reader_takes_no_samples_and_every_sample_is_checked_as_a_value_is() {
         (
             "NotFinite",
             "Stops at frame 11: the value is not a finite number",
+        ),
+        ("Point", "Gain is authored as float3, not a colour"),
+        (
+            "GammaBeyondLimits",
+            "Gamma at frame 11: the value is outside 0.01 to 1000000",
         ),
     ] {
         let node = session.network().node(named(&session, name)).unwrap();
@@ -383,6 +475,18 @@ def OcComp "Comp"
             1: 0,
             11: 10,
         }
+    }
+
+    def OcGrade "Halves"
+    {
+        color3h inputs:gain.timeSamples = {
+            1: (0, 0, 0),
+            11: (10, 20, 30),
+        }
+    }
+
+    def OcGrade "Ungraded"
+    {
     }
 
     def OcReader "Reader"
@@ -657,5 +761,59 @@ def OcComp "Comp"
     assert_eq!(
         node.problem(),
         Some("Stops is animated by a spline, which this version cannot evaluate")
+    );
+}
+
+#[test]
+fn a_colour_keys_whole_in_the_type_it_was_authored_as_and_a_new_one_is_color3f() {
+    let mut session = Session::from_usda(KEYED);
+    let gain = |session: &Session, id: NodeId, frame: f64| {
+        resolve(session.network().node(id).unwrap(), frame).color("gain")
+    };
+    let halves = named(&session, "Halves");
+    session.set_frame(6.0).unwrap();
+    session
+        .set_value(halves, "gain", Value::Color([0.5, 10.0, 15.0]))
+        .unwrap();
+    let keyed = r#"        color3h inputs:gain.timeSamples = {
+            1: (0, 0, 0),
+            6: (0.5, 10, 15),
+            11: (10, 20, 30),
+        }
+"#;
+    assert!(
+        session.root_layer_text().contains(keyed),
+        "{}",
+        session.root_layer_text()
+    );
+    assert_eq!(gain(&session, halves, 6.0), Some([0.5, 10.0, 15.0]));
+    assert_eq!(gain(&session, halves, 8.5), Some([5.25, 15.0, 22.5]));
+
+    // A key set where there is none holds the value there, in the samples' type.
+    session.set_frame(3.0).unwrap();
+    let before = gain(&session, halves, 3.0);
+    session.toggle_key(halves, "gain").unwrap();
+    assert_eq!(
+        session.key_state(halves, "gain"),
+        Ok(KeyState::Keyed { here: true })
+    );
+    assert_eq!(gain(&session, halves, 3.0), before);
+    let panel = Panel::of(&session, halves, false).unwrap();
+    let row = (panel.rows.iter())
+        .find(|row| row.parameter.name == "gain")
+        .unwrap();
+    assert_eq!(row.value, before.map(Value::Color));
+    assert_eq!(row.keys, Some(KeyState::Keyed { here: true }));
+
+    let ungraded = named(&session, "Ungraded");
+    session.toggle_key(ungraded, "gain").unwrap();
+    let keyed = r#"        color3f inputs:gain.timeSamples = {
+            3: (1, 1, 1),
+        }
+"#;
+    assert!(
+        session.root_layer_text().contains(keyed),
+        "{}",
+        session.root_layer_text()
     );
 }

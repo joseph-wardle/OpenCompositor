@@ -12,7 +12,7 @@ use crate::network::Node;
 
 mod samples;
 
-pub(crate) use samples::{Number, Samples};
+pub(crate) use samples::{Color, Number, Samples};
 
 /// One parameter of a node type. OpenFX properties beyond these stay in the plugin adapter.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,10 +54,11 @@ impl ParameterKind {
         }
     }
 
-    /// Whether a value can vary with time. Only a number can: a Reader scans its range once, and
-    /// an animated frame on a time node would be a retime, which this version does not do.
+    /// Whether a value can vary with time. Only a number or a colour can: a Reader scans its
+    /// range once, and an animated frame on a time node would be a retime, which this version
+    /// does not do.
     pub fn takes_keys(&self) -> bool {
-        matches!(self, ParameterKind::Float(_))
+        matches!(self, ParameterKind::Float(_) | ParameterKind::Color(_))
     }
 }
 
@@ -325,26 +326,31 @@ impl Resolved {
 /// keeps the value authored. A frame at which an animated parameter's samples are blocked
 /// resolves as an absent value does.
 pub fn resolve(node: &Node, frame: f64) -> Resolved {
+    // Between two samples inside the limits, rounding can land an ulp outside. Adding zero
+    // stores equal values as equal bits, as validation does.
+    let within = |number: f64, limits: &RangeInclusive<f64>| {
+        number.clamp(*limits.start(), *limits.end()) + 0.0
+    };
     let values = (node.kind.node_type().parameters)
         .iter()
         .filter_map(|parameter| {
             let sampled = || {
-                let value = node.samples(parameter.name)?.at(frame)?;
-                Some(match &parameter.kind {
-                    // Between two samples inside the limits, rounding can land an ulp outside.
-                    ParameterKind::Float(float) => {
-                        value.clamp(*float.limits.start(), *float.limits.end())
-                    }
-                    ParameterKind::Frame { .. }
-                    | ParameterKind::File
-                    | ParameterKind::Color(_)
-                    | ParameterKind::Bool { .. } => value,
-                })
+                Some(
+                    match (&parameter.kind, node.samples(parameter.name)?.at(frame)?) {
+                        (ParameterKind::Float(float), Value::Float(number)) => {
+                            Value::Float(within(number, &float.limits))
+                        }
+                        (ParameterKind::Color(color), Value::Color(components)) => Value::Color(
+                            components.map(|component| within(component, &color.limits)),
+                        ),
+                        // Compiling refuses samples of any other kind.
+                        (_, value) => value,
+                    },
+                )
             };
             let value = match node.anchored(parameter.name) {
                 Some(path) => Value::File(path.clone()),
-                // Adding zero stores equal values as equal bits, as validation does.
-                None => (sampled().map(|value| Value::Float(value + 0.0)))
+                None => sampled()
                     .or_else(|| node.authored_value(parameter.name).cloned())
                     .or_else(|| parameter.kind.default_value())?,
             };

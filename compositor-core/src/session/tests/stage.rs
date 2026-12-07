@@ -446,11 +446,6 @@ def OcComp "Comp"
     {
         double inputs:gain = 2
     }
-
-    def OcGrade "Animated"
-    {
-        color3f inputs:gain.timeSamples = { 1: (1, 1, 1), 11: (2, 2, 2) }
-    }
 }
 "#;
 
@@ -458,7 +453,7 @@ def OcComp "Comp"
 /// the legacy `Color` is read as the `color3d` it is.
 #[test]
 fn a_colour_is_read_from_a_colour_type_alone() {
-    let mut session = Session::from_usda(COLOURS);
+    let session = Session::from_usda(COLOURS);
     let gain = |name: &str| {
         let node = session.network().node(named(&session, name)).unwrap();
         node.authored_value("gain").cloned()
@@ -476,10 +471,6 @@ fn a_colour_is_read_from_a_colour_type_alone() {
         ("Point", "Gain is authored as float3, not a colour"),
         ("Vector", "Gain is authored as vector3f, not a colour"),
         ("Scalar", "Gain is authored as double, not a colour"),
-        (
-            "Animated",
-            "Gain is animated, which this version cannot evaluate for a Grade",
-        ),
     ] {
         let id = named(&session, name);
         assert_eq!(
@@ -489,15 +480,6 @@ fn a_colour_is_read_from_a_colour_type_alone() {
         );
         assert_eq!(gain(name), None, "{name}");
     }
-    let animated = named(&session, "Animated");
-    assert_eq!(
-        session.set_value(animated, "gain", Value::Color([3.0; 3])),
-        Err(EditError::InvalidValue {
-            node: animated,
-            parameter: "gain".to_owned(),
-            error: ValueError::Animated,
-        })
-    );
 }
 
 #[test]
