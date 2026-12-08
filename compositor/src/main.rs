@@ -23,8 +23,8 @@ use std::time::Instant;
 use cxx_qt::{QMetaObjectConnectionGuard, Threading};
 use cxx_qt_lib::{QList, QString, QStringList};
 use opencompositor_core::{
-    App, Command, Direction, EXPOSURE_STEP, EvaluationDevice, Event, FileIntent, FrameCheck,
-    FrameTiming, MAX_EXPOSURE, Notice, Pane, Request, Session, Slot,
+    Access, App, Command, Direction, EXPOSURE_STEP, EvaluationDevice, Event, FileIntent,
+    FrameCheck, FrameTiming, MAX_EXPOSURE, Notice, Pane, Request, Session, Slot,
 };
 
 use crate::check::Seen;
@@ -454,11 +454,24 @@ pub fn perform(request: Request) {
                 FileIntent::CreateReaders(_) => "Read Files",
                 FileIntent::SetFile { .. } => "Choose a File",
             };
-            let several = intent.allows_several();
-            // SAFETY: the window is live.
-            let chosen =
-                unsafe { ffi::choose_files(widgets.window, &QString::from(title), several) };
-            let paths = QList::from(&chosen).iter().map(path).collect();
+            let title = QString::from(title);
+            let paths = if let FileIntent::SetFile {
+                access: Access::Write,
+                ..
+            } = intent
+            {
+                // SAFETY: the window is live.
+                let chosen = unsafe { ffi::choose_file_to_write(widgets.window, &title) };
+                (!chosen.is_empty())
+                    .then(|| path(&chosen))
+                    .into_iter()
+                    .collect()
+            } else {
+                let several = intent.allows_several();
+                // SAFETY: the window is live.
+                let chosen = unsafe { ffi::choose_files(widgets.window, &title, several) };
+                QList::from(&chosen).iter().map(path).collect()
+            };
             dispatch(Event::FilesChosen { intent, paths });
         }
         // SAFETY: the window is live.

@@ -176,14 +176,11 @@ impl fmt::Display for Drag {
     }
 }
 
-/// The kinds a drag can be on, in menu order: every one that computes an image from one. A time
-/// node computes nothing, its key being its source's at another frame, so its keys are tested
-/// instead.
+/// The kinds a drag can be on, in menu order: every one that computes an image from one. A node
+/// passing its source's key through computes nothing, so a time node's keys are tested instead.
 fn draggable_kinds() -> impl Iterator<Item = &'static NodeKind> {
-    (node_kinds().iter()).filter(|kind| {
-        !kind.node_type().inputs.is_empty()
-            && !matches!(kind, NodeKind::TimeOffset | NodeKind::FrameHold)
-    })
+    (node_kinds().iter())
+        .filter(|kind| !kind.node_type().inputs.is_empty() && !kind.passes_key_through())
 }
 
 fn floats(kind: &NodeKind) -> impl Iterator<Item = &'static Parameter> {

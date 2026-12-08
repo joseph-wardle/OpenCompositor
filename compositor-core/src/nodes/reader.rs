@@ -5,7 +5,7 @@
 use open_ng::Color;
 
 use crate::nodes::{Makes, NodeType};
-use crate::parameter::{Parameter, ParameterKind};
+use crate::parameter::{Access, Parameter, ParameterKind};
 
 pub(super) const NODE_TYPE: NodeType = NodeType {
     name: "reader",
@@ -21,7 +21,7 @@ pub(super) const NODE_TYPE: NodeType = NodeType {
         Parameter {
             name: "file",
             label: "File",
-            kind: ParameterKind::File,
+            kind: ParameterKind::File(Access::Read),
         },
         // Unset, each follows the sequence's scan. They stay unset until the artist sets them,
         // rather than filled in by the scan: a scan finishes on its own thread, and an edit

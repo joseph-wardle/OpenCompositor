@@ -7,7 +7,7 @@ use crate::evaluate::EvalError;
 use crate::image::ImageInfo;
 use crate::nodes::NodeKind;
 use crate::panel::ValueState;
-use crate::parameter::{Value, resolve};
+use crate::parameter::{Access, Value, resolve};
 use crate::read::ReadError;
 use crate::viewer::MAX_EXPOSURE;
 use crate::worker::{EvaluationDevice, Timing, ViewerImage};
@@ -287,6 +287,7 @@ fn changing_a_readers_file_fails_if_it_went_while_the_dialog_was_open() {
     let intent = FileIntent::SetFile {
         node: id,
         parameter: "file",
+        access: Access::Read,
     };
     let paths = vec![PathBuf::from("/nonexistent/b.exr")];
     app.dispatch(Event::FilesChosen {

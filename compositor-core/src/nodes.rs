@@ -12,6 +12,7 @@ mod reader;
 pub(crate) mod saturation;
 pub(crate) mod time_offset;
 pub(crate) mod unpremult;
+mod writer;
 
 use open_ng::Color;
 
@@ -32,6 +33,7 @@ pub enum NodeKind {
     Blur,
     TimeOffset,
     FrameHold,
+    Writer,
 }
 
 impl NodeKind {
@@ -48,7 +50,18 @@ impl NodeKind {
             NodeKind::Blur => &blur::NODE_TYPE,
             NodeKind::TimeOffset => &time_offset::NODE_TYPE,
             NodeKind::FrameHold => &frame_hold::NODE_TYPE,
+            NodeKind::Writer => &writer::NODE_TYPE,
         }
+    }
+
+    /// Whether a node of the kind computes nothing and passes its source's image through, at the
+    /// frame it asks for it: it has no recipe, and its key is its source's there, or without a
+    /// source the empty image's.
+    pub fn passes_key_through(&self) -> bool {
+        matches!(
+            self,
+            NodeKind::TimeOffset | NodeKind::FrameHold | NodeKind::Writer
+        )
     }
 
     pub(crate) fn of_type(type_name: &str) -> Option<NodeKind> {
@@ -110,6 +123,7 @@ const NODE_KINDS: &[NodeKind] = &[
     NodeKind::Blur,
     NodeKind::TimeOffset,
     NodeKind::FrameHold,
+    NodeKind::Writer,
 ];
 
 /// Every node kind that can be created, in menu order.

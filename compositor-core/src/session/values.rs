@@ -176,7 +176,7 @@ impl Session {
         let described = describe(node.kind.node_type().parameters, parameter).map_err(invalid)?;
         let mut edited = node.clone();
         match value {
-            Some(value) if matches!(described.kind, ParameterKind::File) => self
+            Some(value) if matches!(described.kind, ParameterKind::File(_)) => self
                 .as_authored(value)
                 .and_then(|value| edited.set_value(parameter, value)),
             Some(value) => edited.set_value(parameter, value),

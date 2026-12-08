@@ -42,7 +42,9 @@ fn built_in_descriptions_are_consistent() {
                     &float.limits,
                 ),
                 ParameterKind::Color(color) => (&color.default[..], &color.slider, &color.limits),
-                ParameterKind::Frame { .. } | ParameterKind::File | ParameterKind::Bool { .. } => {
+                ParameterKind::Frame { .. }
+                | ParameterKind::File(_)
+                | ParameterKind::Bool { .. } => {
                     continue;
                 }
             };

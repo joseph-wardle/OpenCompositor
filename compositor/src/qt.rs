@@ -209,7 +209,10 @@ pub mod ffi {
         Float,
         /// A whole frame number, in a field alone.
         Frame,
+        /// A file the node reads: Browse… and Reload.
         File,
+        /// A file a render writes: Browse… to name one, which need not exist, and no Reload.
+        FileToWrite,
         /// R, G and B, each a number in its own field.
         Color,
         /// On or off, a checkbox.
@@ -480,6 +483,9 @@ pub mod ffi {
             title: &QString,
             several: bool,
         ) -> QStringList;
+        /// Runs a modal dialog naming a file to write, which need not exist, as `choose_files`
+        /// does. Empty if cancelled.
+        unsafe fn choose_file_to_write(window: *mut QMainWindow, title: &QString) -> QString;
         /// Runs a modal dialog choosing a USD file to open, as `choose_files` does. Empty if
         /// cancelled.
         unsafe fn choose_project(window: *mut QMainWindow) -> QString;

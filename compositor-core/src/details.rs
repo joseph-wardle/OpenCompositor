@@ -20,7 +20,7 @@ pub struct Detail {
 pub enum Fact {
     /// A required input, by label, that takes no image.
     NotConnected(&'static str),
-    /// A file parameter, by label, with no file.
+    /// A file parameter, by label, with no file to read.
     NotSet(&'static str),
     /// The node itself, which the stage defines wrongly, for the reason given.
     Refused(Arc<str>),

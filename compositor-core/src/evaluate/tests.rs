@@ -367,6 +367,18 @@ fn an_unconnected_time_offset_keys_as_the_empty_image() {
     assert_eq!(key_at(&network, 1, 20.0), key_at(&network, 2, 20.0));
 }
 
+#[test]
+fn a_writer_keys_as_its_source_whatever_its_file() {
+    let mut writer = Node::new(NodeKind::Writer, "Writer", ORIGIN);
+    let network = graph([reader(PLATE), writer.clone()], &[(2, "image".into(), 1)]);
+    assert_eq!(key_at(&network, 2, 20.0), key_at(&network, 1, 20.0));
+
+    let file = Value::File(Path::new("/renders/comp.####.exr").into());
+    writer.set_value("file", file).unwrap();
+    let named = graph([reader(PLATE), writer], &[(2, "image".into(), 1)]);
+    assert_eq!(key_at(&named, 2, 20.0), key_at(&network, 1, 20.0));
+}
+
 pub(crate) fn frame_hold(frame: Option<f64>) -> Node {
     let mut node = Node::new(NodeKind::FrameHold, "FrameHold", ORIGIN);
     if let Some(frame) = frame {
