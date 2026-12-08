@@ -1724,7 +1724,7 @@ dependencies = [
 
 [[package]]
 name = "opencompositor"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -1739,7 +1739,7 @@ dependencies = [
 
 [[package]]
 name = "opencompositor-core"
-version = "0.14.2"
+version = "0.15.0"
 dependencies = [
  "exr",
  "half",
