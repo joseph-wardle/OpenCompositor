@@ -242,6 +242,7 @@ void show_error(QMainWindow *window, const QString &text);
 QLabel *new_permanent_status(QMainWindow *window);
 void set_permanent_status(QLabel *label, const QString &text);
 QStringList choose_files(QMainWindow *window, const QString &title, bool several);
+QString choose_file_to_write(QMainWindow *window, const QString &title);
 QString choose_project(QMainWindow *window);
 QString choose_save_as(QMainWindow *window, const QString &suggested);
 size_t ask(QMainWindow *window, const QString &text, const QString &detail,

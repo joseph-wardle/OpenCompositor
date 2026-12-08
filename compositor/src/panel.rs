@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use cxx_qt_lib::QString;
 use opencompositor_core::{
-    Command, EditError, Event, FRAME_LIMIT, FileIntent, KeyState, Panel, Parameter, ParameterKind,
-    Property, PropertyError, RefusedConnection, Request, Row, Session, Value, ValueState,
+    Access, Command, EditError, Event, FRAME_LIMIT, FileIntent, KeyState, Panel, Parameter,
+    ParameterKind, Property, PropertyError, RefusedConnection, Request, Row, Session, Value,
+    ValueState,
 };
 
 use crate::qt::ffi::{self, PanelGestureKind, RowKeys, RowKind};
@@ -91,14 +92,17 @@ fn row(row: &Row) -> ffi::PanelRow {
             };
             (RowKind::Frame, tooltip, QString::from(&text), 0, 0)
         }
-        (ParameterKind::File, Some(Value::File(path))) => (
-            RowKind::File,
-            String::new(),
-            ffi::decode_name(path.as_os_str().as_bytes()),
-            0,
-            0,
-        ),
-        (ParameterKind::File, _) => (RowKind::File, String::new(), QString::default(), 0, 0),
+        (ParameterKind::File(access), value) => {
+            let kind = match access {
+                Access::Read => RowKind::File,
+                Access::Write => RowKind::FileToWrite,
+            };
+            let text = match value {
+                Some(Value::File(path)) => ffi::decode_name(path.as_os_str().as_bytes()),
+                _ => QString::default(),
+            };
+            (kind, String::new(), text, 0, 0)
+        }
         (ParameterKind::Color(color), value) => {
             let value = match value {
                 Some(Value::Color(value)) => *value,
@@ -351,7 +355,7 @@ pub fn gesture(gesture: ffi::PanelGesture) {
         ParameterKind::Float(float) => Value::Float(Slider::of(&float.slider).value(tick)),
         // Shown only while the three are equal, it sets all three.
         ParameterKind::Color(color) => Value::Color([Slider::of(&color.slider).value(tick); 3]),
-        ParameterKind::Frame { .. } | ParameterKind::File | ParameterKind::Bool { .. } => {
+        ParameterKind::Frame { .. } | ParameterKind::File(_) | ParameterKind::Bool { .. } => {
             unreachable!("only a float or colour row has a slider")
         }
     };
@@ -415,9 +419,13 @@ pub fn gesture(gesture: ffi::PanelGesture) {
         }
         PanelGestureKind::Reload => return crate::dispatch(Event::ReloadFiles(node)),
         PanelGestureKind::Browse => {
+            let ParameterKind::File(access) = parameter.kind else {
+                unreachable!("only a file row browses")
+            };
             crate::perform(Request::ChooseFiles(FileIntent::SetFile {
                 node,
                 parameter: parameter.name,
+                access,
             }));
             return;
         }
@@ -436,10 +444,10 @@ pub fn gesture(gesture: ffi::PanelGesture) {
                 crate::edit(|session| session.set_value(node, parameter.name, Value::Float(value)))
             }
             // An emptied field unsets the file, as its placeholder says.
-            ParameterKind::File if String::from(&gesture.text).trim().is_empty() => {
+            ParameterKind::File(_) if String::from(&gesture.text).trim().is_empty() => {
                 crate::edit(|session| session.reset_value(node, parameter.name))
             }
-            ParameterKind::File => {
+            ParameterKind::File(_) => {
                 let path: Arc<Path> = crate::path(&gesture.text).into();
                 crate::edit(|session| session.set_value(node, parameter.name, Value::File(path)))
             }
@@ -666,7 +674,7 @@ mod tests {
                     ParameterKind::Float(float) => &float.slider,
                     ParameterKind::Color(color) => &color.slider,
                     ParameterKind::Frame { .. }
-                    | ParameterKind::File
+                    | ParameterKind::File(_)
                     | ParameterKind::Bool { .. } => {
                         continue;
                     }

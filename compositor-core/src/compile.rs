@@ -356,7 +356,7 @@ impl Compiler {
                     continue;
                 };
                 let value = match (&parameter.kind, &authored) {
-                    (ParameterKind::File, vt::Value::AssetPath(asset)) => {
+                    (ParameterKind::File(_), vt::Value::AssetPath(asset)) => {
                         Value::File(Path::new(asset.authored_path.as_str()).into())
                     }
                     (ParameterKind::Float(_) | ParameterKind::Frame { .. }, value) => {
@@ -368,7 +368,7 @@ impl Compiler {
                             }
                         }
                     }
-                    (ParameterKind::File, _) => {
+                    (ParameterKind::File(_), _) => {
                         node.refuse(wrong_type(parameter.label, &attribute, "a file"));
                         continue;
                     }
@@ -638,7 +638,7 @@ fn samples(
             Ok((color, Value::Color(color.value())))
         })
         .map(Samples::colors),
-        ParameterKind::Frame { .. } | ParameterKind::File | ParameterKind::Bool { .. } => {
+        ParameterKind::Frame { .. } | ParameterKind::File(_) | ParameterKind::Bool { .. } => {
             Err(format!(
                 "{label} is animated, which this version cannot evaluate for a {}",
                 kind.node_type().label

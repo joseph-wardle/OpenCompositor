@@ -234,8 +234,8 @@ pub fn result_key(network: &Network, files: &Files, node: NodeId, frame: f64) ->
 }
 
 /// The key of every node with a recipe in the network at a frame, and of each upstream one at
-/// every other frame a node asks of it, each built once. A time node's key is another's, so it
-/// is left out: a failure there is its source's.
+/// every other frame a node asks of it, each built once. A node passing its source's key
+/// through is left out: a failure there is its source's.
 pub(crate) fn result_keys(
     network: &Network,
     files: &Files,
@@ -244,7 +244,9 @@ pub(crate) fn result_keys(
     let nodes = network.nodes().map(|(id, _)| id);
     (keys(network, files, frame, nodes).into_iter())
         .map(|((id, _), key)| (id, key))
-        .filter(|(id, _)| !is_time_node(&network.node(*id).expect("keys are of nodes").kind))
+        .filter(|(id, _)| {
+            !(network.node(*id).expect("keys are of nodes").kind).passes_key_through()
+        })
         .collect()
 }
 
@@ -309,7 +311,7 @@ fn node_key(
     if node.problem().is_some() {
         return ResultKey::new(Recipe::EMPTY);
     }
-    if is_time_node(&node.kind) {
+    if node.kind.passes_key_through() {
         return (node.inputs().next()).map_or_else(
             || ResultKey::new(Recipe::EMPTY),
             |(_, source)| key_of(source),
@@ -318,15 +320,12 @@ fn node_key(
     ResultKey::new(recipe(node, files, frame, key_of))
 }
 
-/// Whether a node of the kind only changes which frame its source shows: it has no recipe, and
-/// its key is its source's at the frame it asks, or without a source the empty image's.
-fn is_time_node(kind: &NodeKind) -> bool {
-    matches!(kind, NodeKind::TimeOffset | NodeKind::FrameHold)
-}
-
 /// A node's recipe at a frame, from the keys of its inputs at the frame it asks of them.
 fn recipe(node: &Node, files: &Files, frame: f64, key_of: impl Fn(NodeId) -> ResultKey) -> Recipe {
-    assert!(!is_time_node(&node.kind), "a time node has no recipe");
+    assert!(
+        !node.kind.passes_key_through(),
+        "a node passing its source's key through has no recipe"
+    );
     let resolved = resolve(node, frame);
     if node.kind == NodeKind::Reader {
         let path = reading(&resolved, files, frame).map(|reading| reading.file().clone());
@@ -721,8 +720,8 @@ impl Evaluator {
             Recipe::Reader { .. } => read_file(key, stop),
             Recipe::Operation { kind, values, .. } => match kind {
                 NodeKind::Reader => unreachable!("a Reader's recipe is its file"),
-                NodeKind::TimeOffset | NodeKind::FrameHold => {
-                    unreachable!("a time node's key is its source's: it has no recipe")
+                NodeKind::TimeOffset | NodeKind::FrameHold | NodeKind::Writer => {
+                    unreachable!("its key is its source's: it has no recipe")
                 }
                 NodeKind::Exposure => Ok(Some(pointwise::compute(
                     &self.pool,

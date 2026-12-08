@@ -19,7 +19,7 @@ use crate::gpu::{
 use crate::image::Window;
 use crate::network::{NodeId, Slot};
 use crate::panel::Panel;
-use crate::parameter::{Value, ValueError};
+use crate::parameter::{Access, Value, ValueError};
 use crate::playback::{
     Direction, FrameMark, Frames, MAX_MARKED_FRAMES, Playback, PlaybackMode, RangeSource, Timebar,
     ntsc_rate,
@@ -408,6 +408,8 @@ pub enum FileIntent {
     SetFile {
         node: NodeId,
         parameter: &'static str,
+        /// Which way the file goes: a file to write may not exist yet.
+        access: Access,
     },
 }
 
@@ -1662,7 +1664,9 @@ impl App {
                     ];
                 }
             }
-            FileIntent::SetFile { node, parameter } => {
+            FileIntent::SetFile {
+                node, parameter, ..
+            } => {
                 let file = Value::File(first.into());
                 if let Err(error) = self.session.set_value(node, parameter, file) {
                     return vec![Request::ShowStatus(format!(

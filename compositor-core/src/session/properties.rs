@@ -248,7 +248,7 @@ impl Session {
                 ParameterKind::Float(_) | ParameterKind::Frame { .. } | ParameterKind::Color(_),
                 _,
             )
-            | (ParameterKind::File | ParameterKind::Bool { .. }, _) => None,
+            | (ParameterKind::File(_) | ParameterKind::Bool { .. }, _) => None,
         }
     }
 

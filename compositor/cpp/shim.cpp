@@ -1180,14 +1180,17 @@ void ParameterPanel::rebuild(const PanelData &data) {
             connect(browse, &QPushButton::clicked, this, [=, this] {
                 QTimer::singleShot(0, this, [=, this] { send(PanelGestureKind::Browse, name); });
             });
-            auto *reload = new QPushButton(QStringLiteral("Reload"));
-            reload->setToolTip(QStringLiteral("Read the files again, rescanning a sequence"));
-            connect(reload, &QPushButton::clicked, this,
-                    [=, this] { send(PanelGestureKind::Reload, name); });
             auto *box = new QHBoxLayout;
             box->addWidget(field, 1);
             box->addWidget(browse);
-            box->addWidget(reload);
+            // A file to write has nothing to read again.
+            if (data.kind == RowKind::File) {
+                auto *reload = new QPushButton(QStringLiteral("Reload"));
+                reload->setToolTip(QStringLiteral("Read the files again, rescanning a sequence"));
+                connect(reload, &QPushButton::clicked, this,
+                        [=, this] { send(PanelGestureKind::Reload, name); });
+                box->addWidget(reload);
+            }
             grid->addLayout(box, index, 1, 1, 2);
         }
         rows.push_back(Row{name, label, field, components, check, row_slider, row_key, std::nullopt,
@@ -1501,6 +1504,11 @@ QStringList choose_files(QMainWindow *window, const QString &title, bool several
     if (several) return QFileDialog::getOpenFileNames(window, title);
     QString file = QFileDialog::getOpenFileName(window, title);
     return file.isEmpty() ? QStringList() : QStringList(file);
+}
+// Choosing writes nothing, so there is nothing yet to confirm replacing: a render replaces it.
+QString choose_file_to_write(QMainWindow *window, const QString &title) {
+    return QFileDialog::getSaveFileName(window, title, QString(), QString(), nullptr,
+                                        QFileDialog::DontConfirmOverwrite);
 }
 QString choose_project(QMainWindow *window) {
     return QFileDialog::getOpenFileName(window, QStringLiteral("Open"), QString(),

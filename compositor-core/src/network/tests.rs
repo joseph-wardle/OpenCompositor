@@ -218,6 +218,27 @@ fn an_unconnected_time_offset_is_missing_its_source() {
 }
 
 #[test]
+fn a_writer_without_a_file_is_missing_only_its_image() {
+    use NodeKind::{Unpremult, Writer};
+    let image = &Writer.node_type().inputs[0];
+    let unconnected = network_of_kinds(&[Writer], &[]);
+    assert_eq!(
+        missing(&unconnected, NodeId(1)),
+        [(NodeId(1), Missing::Input(image))]
+    );
+
+    let straight = network_of_kinds(
+        &[Unpremult, Writer],
+        &[(1, "source".into(), 0), (2, "image".into(), 1)],
+    );
+    assert_eq!(missing(&straight, NodeId(2)), []);
+    assert_eq!(
+        mismatches(&straight, 2),
+        [(2, "image".into(), Expects::Premultiplied)]
+    );
+}
+
+#[test]
 fn a_time_offset_passes_its_sources_alpha_state_on() {
     use NodeKind::{Blur, TimeOffset, Unpremult};
     let source = InputSlot::from("source");

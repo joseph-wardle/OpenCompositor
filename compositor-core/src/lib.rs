@@ -53,7 +53,7 @@ pub use network::{
 pub use nodes::{Expects, Makes, NodeInput, NodeKind, NodeType, node_kinds};
 pub use panel::{Panel, Row, ValueState};
 pub use parameter::{
-    ColorParameter, FRAME_LIMIT, FloatParameter, Parameter, ParameterKind, Resolved, Value,
+    Access, ColorParameter, FRAME_LIMIT, FloatParameter, Parameter, ParameterKind, Resolved, Value,
     ValueError, resolve,
 };
 pub use playback::{

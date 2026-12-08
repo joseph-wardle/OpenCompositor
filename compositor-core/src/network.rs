@@ -11,7 +11,7 @@ use open_ng::Point;
 
 use crate::nodes::{Expects, Makes, NodeInput, NodeKind, frame_hold, time_offset};
 use crate::parameter::{
-    Parameter, ParameterKind, Samples, Value, ValueError, describe, resolve, validate,
+    Access, Parameter, ParameterKind, Samples, Value, ValueError, describe, resolve, validate,
 };
 
 /// A node's identity: its prim's path, numbered for the session. An ID is never given to another
@@ -301,7 +301,8 @@ pub(crate) fn frame_map(node: &Node, frame: f64) -> FrameMap {
         | NodeKind::Premult
         | NodeKind::Unpremult
         | NodeKind::Merge
-        | NodeKind::Blur => FrameMap::SAME,
+        | NodeKind::Blur
+        | NodeKind::Writer => FrameMap::SAME,
         NodeKind::TimeOffset => time_offset::frame_map(&resolve(node, frame)),
         NodeKind::FrameHold => frame_hold::frame_map(&resolve(node, frame)),
     }
@@ -332,8 +333,8 @@ pub enum Missing {
 /// such node.
 ///
 /// What is missing gives the empty image, so this, not the image, says what is incomplete. An
-/// input a node makes do without, such as a Merge's slots, is never missing. A sequence's missing
-/// frame is no such gap: reading it fails, as [`Reading::missing`](crate::Reading::missing) says.
+/// input a node makes do without, such as a Merge's slots, is never missing, nor is a file a node
+/// writes, which its image does not need. A sequence's missing frame is no such gap: reading it fails, as [`Reading::missing`](crate::Reading::missing) says.
 pub fn missing(network: &Network, node: NodeId) -> Vec<(NodeId, Missing)> {
     let mut missing = Vec::new();
     for id in network.upstream(node) {
@@ -344,7 +345,7 @@ pub fn missing(network: &Network, node: NodeId) -> Vec<(NodeId, Missing)> {
         }
         for parameter in current.kind.node_type().parameters {
             // A file takes no keys and has no default, so it is authored at every frame or none.
-            if matches!(parameter.kind, ParameterKind::File)
+            if matches!(parameter.kind, ParameterKind::File(Access::Read))
                 && current.authored_value(parameter.name).is_none()
             {
                 missing.push((id, Missing::File(parameter)));

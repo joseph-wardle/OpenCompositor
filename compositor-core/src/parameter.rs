@@ -32,14 +32,25 @@ pub enum ParameterKind {
     Frame {
         default: Option<f64>,
     },
-    /// A file, with no default: until one is set, the node has none, and reports it as missing.
-    /// A sequence writes its frame number as a run of `#`; printf's `%04d` is stored so.
-    File,
+    /// A file, with no default: until one is set, the node has none, and reports a file it reads
+    /// as missing. A sequence writes its frame number as a run of `#`; printf's `%04d` is stored
+    /// so.
+    File(Access),
     Color(ColorParameter),
     /// On or off.
     Bool {
         default: bool,
     },
+}
+
+/// Which way a file parameter's file goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// The node reads it to make its image.
+    Read,
+    /// A render writes the node's image to it. The node's image never needs it, so it is never
+    /// missing.
+    Write,
 }
 
 impl ParameterKind {
@@ -48,7 +59,7 @@ impl ParameterKind {
         match self {
             ParameterKind::Float(float) => Some(Value::Float(float.default)),
             ParameterKind::Frame { default } => default.map(Value::Float),
-            ParameterKind::File => None,
+            ParameterKind::File(_) => None,
             ParameterKind::Color(color) => Some(Value::Color(color.default)),
             ParameterKind::Bool { default } => Some(Value::Bool(*default)),
         }
@@ -165,14 +176,14 @@ pub(crate) fn validate(
             Value::Float(frame + 0.0)
         }
         // Whether the file exists is the read's to say.
-        (ParameterKind::File, Value::File(path)) if path.as_os_str().is_empty() => {
+        (ParameterKind::File(_), Value::File(path)) if path.as_os_str().is_empty() => {
             return Err(ValueError::EmptyPath);
         }
         // USD holds asset paths as strings.
-        (ParameterKind::File, Value::File(path)) if path.to_str().is_none() => {
+        (ParameterKind::File(_), Value::File(path)) if path.to_str().is_none() => {
             return Err(ValueError::NotUnicode);
         }
-        (ParameterKind::File, Value::File(path)) => Value::File(with_hashes(path)),
+        (ParameterKind::File(_), Value::File(path)) => Value::File(with_hashes(path)),
         (ParameterKind::Color(color), Value::Color(components)) => {
             if !components.iter().all(|component| component.is_finite()) {
                 return Err(ValueError::NotFinite);
@@ -189,7 +200,7 @@ pub(crate) fn validate(
         (
             ParameterKind::Float(_)
             | ParameterKind::Frame { .. }
-            | ParameterKind::File
+            | ParameterKind::File(_)
             | ParameterKind::Color(_)
             | ParameterKind::Bool { .. },
             _,
