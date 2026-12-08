@@ -5,6 +5,7 @@
 mod app;
 mod author;
 mod compile;
+mod details;
 mod evaluate;
 mod files;
 #[cfg(test)]
@@ -38,6 +39,7 @@ pub use app::{
     Question, Request,
 };
 pub use compile::InvalidConnection;
+pub use details::{Detail, Fact, lacks, warnings};
 pub use evaluate::{
     DeviceLost, EvalError, Evaluator, GpuEvaluation, GpuImage, Recorded, ResultKey, result_key,
 };
