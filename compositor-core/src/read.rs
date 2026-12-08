@@ -34,7 +34,7 @@ pub(crate) fn read_image_until(
     read_from(BufReader::new(File::open(path)?), stop)
 }
 
-fn read_from(
+pub(crate) fn read_from(
     mut file: impl BufRead + Seek + Send,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<Option<Image>, ReadError> {
