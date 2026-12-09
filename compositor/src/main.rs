@@ -11,6 +11,7 @@ mod pane;
 mod panel;
 mod playback_check;
 mod qt;
+mod render;
 mod timebar;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -76,7 +77,7 @@ enum Check {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: opencompositor [--cpu] [FILE | --lifecycle-check IMAGE | --drag-check IMAGE [TYPE [PARAMETER]] [keyed] | --playback-check IMAGE_PATTERN [exposure | blur | merge SECOND_PATTERN] [BUDGET_MIB] [cold] [keyed]]"
+        "usage: opencompositor [--cpu] [FILE | --render PROJECT [--frames FIRST-LAST] [--writer NAME]... | --lifecycle-check IMAGE | --drag-check IMAGE [TYPE [PARAMETER]] [keyed] | --playback-check IMAGE_PATTERN [exposure | blur | merge SECOND_PATTERN] [BUDGET_MIB] [cold] [keyed]]"
     );
     std::process::exit(2)
 }
@@ -89,6 +90,11 @@ fn main() {
     } else {
         EvaluationDevice::Gpu
     };
+    // Before Qt starts, so that a render needs no display. On the CPU until a headless GPU device
+    // arrives.
+    if arguments.first().is_some_and(|flag| flag == "--render") {
+        std::process::exit(render::run(&arguments[1..]));
+    }
     let mut project = None;
     let check = match &arguments[..] {
         [] => None,

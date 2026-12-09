@@ -22,6 +22,7 @@ mod parameter;
 mod playback;
 mod presentation;
 mod read;
+mod render;
 mod session;
 mod viewer;
 mod viewer_cache;
@@ -41,7 +42,7 @@ pub use app::{
 };
 pub use compile::InvalidConnection;
 pub use details::{Detail, Fact, lacks, warnings};
-pub use encode::{EncodeError, Encoded, encode_exr};
+pub use encode::{EXR_ENCODING, EncodeError, Encoded, encode_exr};
 pub use evaluate::{
     DeviceLost, EvalError, Evaluator, GpuEvaluation, GpuImage, Recorded, ResultKey, result_key,
 };
@@ -63,6 +64,9 @@ pub use playback::{
     ntsc_rate, parse_timecode, timecode,
 };
 pub use read::{MAX_PIXELS, ReadError, Refusal, read_image};
+pub use render::{
+    Failure, Frames, FramesError, RenderError, RenderRefusal, Report, render, writers,
+};
 pub use session::{
     EditError, FileError, KeyState, NameError, Property, PropertyError, RefusedConnection,
     RelativePaths, Reload, Scalar, ScalarKind, Session,

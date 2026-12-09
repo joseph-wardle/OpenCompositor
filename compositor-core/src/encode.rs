@@ -23,6 +23,9 @@ use half::slice::HalfFloatSliceExt;
 use crate::image::{Channel, Image, Plane, Window};
 use crate::playback::ntsc_rate;
 
+/// How [`encode_exr`] writes, in a few words, as a render's summary states it.
+pub const EXR_ENCODING: &str = "half-float RGBA EXR, ZIP-compressed by scan line";
+
 /// What was written beyond the image's own values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Encoded {
