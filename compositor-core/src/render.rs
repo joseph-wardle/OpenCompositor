@@ -12,8 +12,9 @@ use std::sync::Arc;
 
 use crate::details::{Detail, lacks, warnings};
 use crate::encode::{EncodeError, encode_exr};
-use crate::evaluate::{EvalError, Evaluator, result_key};
+use crate::evaluate::{EvalError, Evaluator, GpuEvaluation, ResultKey, result_key};
 use crate::files::{Files, Pattern, Scan, readings};
+use crate::image::Image;
 use crate::network::{Network, NodeId, TimelineError};
 use crate::nodes::NodeKind;
 use crate::parameter::resolve;
@@ -149,17 +150,23 @@ pub enum Report<'a> {
 }
 
 /// Writes each Writer's image at each frame to its file, frame by frame and within a frame
-/// Writer by Writer, so that Writers sharing a comp compute its frame once. Before writing
-/// anything it scans each sequence read, checks each Writer, and creates missing directories.
+/// Writer by Writer, so that Writers sharing a comp compute its frame once. Evaluates on the GPU
+/// of `gpu`, reading each image back, or without one on the CPU. Before writing anything it
+/// scans each sequence read, checks each Writer, and creates missing directories.
 ///
 /// `Ok(None)` if `stop` returned true first: the frame being written is removed, and those
 /// already written stay. A failure stops the render at once, as does `stop`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what to render, what evaluates it, and how it reports and stops"
+)]
 pub fn render(
     network: &Network,
     rate: f64,
     writers: &[NodeId],
     frames: Frames,
     evaluator: &mut Evaluator,
+    mut gpu: Option<&mut GpuEvaluation>,
     report: &mut dyn FnMut(Report<'_>),
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<Option<()>, RenderError> {
@@ -183,7 +190,7 @@ pub fn render(
             };
             let at = frame as f64;
             let key = result_key(network, &files, output.writer, at).expect("the Writer exists");
-            let image = match evaluator.evaluate(&key, stop) {
+            let image = match image_at(evaluator, gpu.as_deref_mut(), &key, stop) {
                 None => return Ok(None),
                 Some(Err(error)) => return Err(output.failed(frame, Failure::Evaluate(error))),
                 Some(Ok(image)) => image,
@@ -226,6 +233,27 @@ pub fn render(
         }
     }
     Ok(Some(()))
+}
+
+/// The image a key names, computed on the GPU of `gpu` and read back, or on the CPU without one;
+/// `None` if `stop` returned true first.
+fn image_at(
+    evaluator: &mut Evaluator,
+    gpu: Option<&mut GpuEvaluation>,
+    key: &ResultKey,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Option<Result<Image, EvalError>> {
+    let Some(gpu) = gpu else {
+        return evaluator.evaluate(key, stop);
+    };
+    // As the worker does: the frame's files are read together, not one by one as it is recorded.
+    if let Err(error) = evaluator.read_for_gpu(key, &gpu.retained_keys(), stop)? {
+        return Some(Err(error));
+    }
+    match evaluator.evaluate_on(gpu, key, stop)? {
+        Ok(image) => gpu.read_back(key, &image, stop),
+        Err(error) => Some(Err(error)),
+    }
 }
 
 /// Scans each sequence the Writers' upstream Readers read, as the GUI does in the background:

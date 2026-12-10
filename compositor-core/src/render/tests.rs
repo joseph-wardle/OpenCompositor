@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use half::f16;
 use open_ng::Point;
@@ -7,6 +7,7 @@ use super::*;
 use crate::evaluate::tests::{exposure, graph, reader, write_png};
 use crate::fixtures::{directory, png_sequence};
 use crate::image::{Channel, Image};
+use crate::kernels::headless;
 use crate::network::Node;
 use crate::parameter::Value;
 use crate::read::read_image;
@@ -33,11 +34,23 @@ fn frames(first: i64, last: i64) -> Frames {
     Frames { first, last }
 }
 
-/// What a render reported, each line as the command line would word it, and its outcome.
+/// What a render on the CPU reported, each line as the command line would word it, and its
+/// outcome.
 fn run(
     network: &Network,
     writers: &[NodeId],
     frames: Frames,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> (Vec<String>, Result<Option<()>, RenderError>) {
+    run_on(network, writers, frames, None, stop)
+}
+
+/// What a render on the GPU of `gpu`, or without one on the CPU, reported, as [`run`] says.
+fn run_on(
+    network: &Network,
+    writers: &[NodeId],
+    frames: Frames,
+    gpu: Option<&mut GpuEvaluation>,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> (Vec<String>, Result<Option<()>, RenderError>) {
     let mut reports = Vec::new();
@@ -47,6 +60,7 @@ fn run(
         writers,
         frames,
         &mut Evaluator::new(),
+        gpu,
         &mut |report| {
             reports.push(match report {
                 Report::Warning {
@@ -426,4 +440,68 @@ fn a_directory_the_render_cannot_write_to_is_refused() {
         matches!(refused, RenderRefusal::Unwritable { .. }),
         "{refused:?}"
     );
+}
+
+#[test]
+fn a_render_on_the_gpu_writes_what_one_on_the_cpu_writes() {
+    let directory = directory("render-gpu");
+    let still = directory.join("still.png");
+    write_png(&still, 200);
+    let exposed = |file: &Path| {
+        graph(
+            [
+                reader(&still),
+                exposure(Some(1.0)),
+                writer("Write1", Some(file)),
+            ],
+            &[(2, "source".into(), 1), (3, "image".into(), 2)],
+        )
+    };
+    let (on_cpu, on_gpu) = (directory.join("cpu.exr"), directory.join("gpu.exr"));
+    let (device, queue) = headless::device();
+    let mut gpu = GpuEvaluation::new(&device, &queue, Arc::default());
+
+    let (_, cpu) = run(&exposed(&on_cpu), &[NodeId(3)], frames(1, 1), &|| false);
+    let (_, rendered) = run_on(
+        &exposed(&on_gpu),
+        &[NodeId(3)],
+        frames(1, 1),
+        Some(&mut gpu),
+        &|| false,
+    );
+
+    assert!(matches!(cpu, Ok(Some(()))), "{cpu:?}");
+    assert!(matches!(rendered, Ok(Some(()))), "{rendered:?}");
+    assert_eq!(read_image(&on_gpu).unwrap(), read_image(&on_cpu).unwrap());
+}
+
+#[test]
+fn a_render_on_a_lost_gpu_fails_at_its_first_frame_and_writes_nothing() {
+    let directory = directory("render-lost");
+    let still = directory.join("still.png");
+    write_png(&still, 200);
+    let (device, queue) = headless::device();
+    let mut gpu = GpuEvaluation::new(&device, &queue, Arc::new(AtomicBool::new(true)));
+
+    let (reports, rendered) = run_on(
+        &reading(&still, &directory.join("out.####.exr")),
+        &[NodeId(2)],
+        frames(1, 2),
+        Some(&mut gpu),
+        &|| false,
+    );
+
+    assert!(reports.is_empty(), "{reports:?}");
+    assert!(
+        matches!(
+            &rendered,
+            Err(RenderError::Failed {
+                frame: 1,
+                failure: Failure::Evaluate(EvalError::GpuLost { .. }),
+                ..
+            })
+        ),
+        "{rendered:?}"
+    );
+    assert_eq!(listing(&directory), ["still.png"]);
 }

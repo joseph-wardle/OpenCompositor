@@ -3,8 +3,8 @@
 //!
 //! The GPU table holds results as per-plane textures under the CPU table's keys. Decoded Readers
 //! are the one result the two tables share: the CPU table keeps the decoded image and the GPU
-//! table its upload, so a new device generation uploads again without decoding. Nothing is read
-//! back.
+//! table its upload, so a new device generation uploads again without decoding. A render reads
+//! its results back.
 
 use std::fmt;
 use std::panic::AssertUnwindSafe;
@@ -241,9 +241,8 @@ impl GpuEvaluation {
     ) {
         let width = window.width as usize;
         let row_bytes = width * size_of::<f32>();
-        let padded = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
-        let band_rows = (self.device.limits().max_buffer_size / padded as u64)
-            .min(u64::from(window.height)) as usize;
+        let padded = padded_row_bytes(row_bytes);
+        let band_rows = self.band_rows(padded, window.height);
         for (band, rows) in plane.chunks(band_rows * width).enumerate() {
             let height = rows.len() / width;
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -358,6 +357,188 @@ impl GpuEvaluation {
             .map(|retained| retained.key.clone())
             .collect()
     }
+
+    /// The image's values in full precision, read back once the GPU has computed them, each
+    /// texture once so that channels sharing one share a plane; `None` if `stop` returned true
+    /// first. `origin` is the key the image is the result of, which any failure names.
+    ///
+    /// Waits without blocking, as [`GpuEvaluation::wait_until_idle`] does. The copies are
+    /// submitted after every earlier submission, so evaluation is idle once they are mapped.
+    pub(crate) fn read_back(
+        &self,
+        origin: &ResultKey,
+        image: &GpuImage,
+        stop: impl Fn() -> bool,
+    ) -> Option<Result<Image, EvalError>> {
+        let info = image.info.clone();
+        let window = info.data_window;
+        let Some(planes) = &image.planes else {
+            let empty = Plane::from(Vec::new());
+            let planes = [(); 4].map(|()| empty.clone());
+            let image = Image::new(info.display_window, window, planes, info.warnings);
+            return Some(Ok(image));
+        };
+        if stop() {
+            return None;
+        }
+        let lost = || EvalError::GpuLost {
+            origin: origin.clone(),
+        };
+        if self.check_lost().is_err() {
+            return Some(Err(lost()));
+        }
+        let textures = distinct(planes.iter().cloned());
+        let width = window.width as usize;
+        let row_bytes = width * size_of::<f32>();
+        let padded = padded_row_bytes(row_bytes);
+        // Popped in reverse.
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let out_of_memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let mut encoder = (self.device).create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("read back"),
+        });
+        let bands: Vec<Vec<wgpu::Buffer>> = (textures.iter())
+            .map(|plane| self.copy_out(&mut encoder, plane.texture(), window))
+            .collect();
+        self.queue.submit([encoder.finish()]);
+        let (mapped, maps) = std::sync::mpsc::channel();
+        for buffer in bands.iter().flatten() {
+            let mapped = mapped.clone();
+            buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+                let _ = mapped.send(result.is_ok());
+            });
+        }
+        let short = pollster::block_on(out_of_memory.pop());
+        let rejected = pollster::block_on(validation.pop());
+        // A lost device fails its validation without a bug.
+        if self.poll().is_err() {
+            return Some(Err(lost()));
+        }
+        if short.is_some() {
+            return Some(Err(EvalError::OutOfGpuMemory {
+                origin: origin.clone(),
+            }));
+        }
+        if let Some(error) = rejected {
+            return Some(Err(EvalError::GpuValidation {
+                origin: origin.clone(),
+                message: error.to_string(),
+            }));
+        }
+        let mut waiting = bands.iter().map(Vec::len).sum::<usize>();
+        loop {
+            while let Ok(done) = maps.try_recv() {
+                if !done {
+                    // Mapping a valid buffer fails only once the device is lost.
+                    return Some(Err(lost()));
+                }
+                waiting -= 1;
+            }
+            if waiting == 0 {
+                break;
+            }
+            if stop() {
+                return None;
+            }
+            std::thread::sleep(IDLE_POLL);
+            if self.poll().is_err() {
+                return Some(Err(lost()));
+            }
+        }
+        let len = width * window.height as usize;
+        let mut values = Vec::with_capacity(textures.len());
+        for buffers in &bands {
+            let mut plane = Plane::zeroed(len, len);
+            let mut rows = (plane.get_mut())
+                .expect("a new plane is its own")
+                .chunks_exact_mut(width);
+            for buffer in buffers {
+                let Ok(view) = buffer.get_mapped_range(..) else {
+                    return Some(Err(lost()));
+                };
+                for (bytes, row) in view.chunks_exact(padded).zip(rows.by_ref()) {
+                    let (texels, _) = bytes[..row_bytes].as_chunks::<4>();
+                    for (value, texel) in row.iter_mut().zip(texels) {
+                        *value = f32::from_ne_bytes(*texel);
+                    }
+                }
+            }
+            values.push(plane);
+        }
+        let planes = planes.each_ref().map(|plane| {
+            let index = (textures.iter())
+                .position(|texture| GpuPlane::ptr_eq(texture, plane))
+                .expect("every texture read back");
+            values[index].clone()
+        });
+        Some(Ok(Image::new(
+            info.display_window,
+            window,
+            planes,
+            info.warnings,
+        )))
+    }
+
+    /// Records copying `texture`'s values over `window`'s size into buffers to map, the reverse
+    /// of [`copy_in`](GpuEvaluation::copy_in): rows padded to the copy alignment, in bands of
+    /// rows small enough for the device's buffers, from the bottom row up.
+    fn copy_out(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        window: Window,
+    ) -> Vec<wgpu::Buffer> {
+        let padded = padded_row_bytes(window.width as usize * size_of::<f32>());
+        let band_rows = self.band_rows(padded, window.height);
+        (0..window.height as usize)
+            .step_by(band_rows)
+            .map(|first| {
+                let height = band_rows.min(window.height as usize - first);
+                let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("read back"),
+                    size: (padded * height) as u64,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                encoder.copy_texture_to_buffer(
+                    wgpu::TexelCopyTextureInfo {
+                        texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: first as u32,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buffer,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(padded as u32),
+                            rows_per_image: None,
+                        },
+                    },
+                    wgpu::Extent3d {
+                        width: window.width,
+                        height: height as u32,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                buffer
+            })
+            .collect()
+    }
+
+    /// How many rows of `padded` bytes go in one buffer the device can make, up to `height`.
+    fn band_rows(&self, padded: usize, height: u32) -> usize {
+        (self.device.limits().max_buffer_size / padded as u64).min(u64::from(height)) as usize
+    }
+}
+
+/// Bytes per row of a plane in a buffer, padded as copies between buffers and textures require.
+fn padded_row_bytes(row_bytes: usize) -> usize {
+    row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize)
 }
 
 /// A plane's values as bytes, for copying into a mapped buffer.
