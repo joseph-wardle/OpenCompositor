@@ -601,6 +601,11 @@ pub(crate) mod headless {
     /// threads at once, and with an instance per test, a test enumerating adapters crashed
     /// another inside the loader as it created its device.
     pub(crate) fn device() -> (wgpu::Device, wgpu::Queue) {
+        device_with(wgpu::Limits::default())
+    }
+
+    /// A device as [`device`] makes, with `limits`.
+    pub(crate) fn device_with(limits: wgpu::Limits) -> (wgpu::Device, wgpu::Queue) {
         static ADAPTER: OnceLock<(wgpu::Instance, wgpu::Adapter)> = OnceLock::new();
         static CREATING: Mutex<()> = Mutex::new(());
         let _creating = CREATING
@@ -631,8 +636,11 @@ pub(crate) mod headless {
             "GPU tests on {} ({:?}), {} {}",
             info.name, info.device_type, info.driver, info.driver_info
         );
-        pollster::block_on(adapter.request_device(&Default::default()))
-            .expect("a device on the adapter")
+        let descriptor = wgpu::DeviceDescriptor {
+            required_limits: limits,
+            ..Default::default()
+        };
+        pollster::block_on(adapter.request_device(&descriptor)).expect("a device on the adapter")
     }
 
     /// A plane the kernels can read, holding `texels` in row-major order.

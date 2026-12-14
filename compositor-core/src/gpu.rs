@@ -1,4 +1,5 @@
-//! The GPU: one device for every pane, and a surface for each pane while it has a native window.
+//! The GPU: one device for every pane, and a surface for each pane while it has a native window;
+//! and a device of its own for a render from the command line.
 
 use std::fmt;
 use std::panic::AssertUnwindSafe;
@@ -10,7 +11,7 @@ use open_ng::{Graph, Renderer, View, ViewBuffers, Viewport};
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle};
 
 use crate::app::{Notice, Pane, Waker};
-use crate::evaluate::poll_device;
+use crate::evaluate::{GpuEvaluation, poll_device};
 use crate::image::Window;
 use crate::viewer::Placement;
 use crate::viewer_cache::ViewerCopy;
@@ -325,14 +326,7 @@ impl Gpu {
     /// surface the attempt fails and no device is kept. Each attempt is a new generation.
     pub(crate) fn make_device(&mut self) -> Result<NewDevice, String> {
         self.device_generation += 1;
-        let instance = self.instance.get_or_insert_with(|| {
-            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-            // The shell is tested on Vulkan only; WGPU_BACKEND chooses another.
-            if std::env::var_os("WGPU_BACKEND").is_none() {
-                descriptor.backends = wgpu::Backends::VULKAN;
-            }
-            wgpu::Instance::new(descriptor)
-        });
+        let instance = self.instance.get_or_insert_with(instance);
         let mut pane_errors = Vec::new();
         let surfaces = Pane::ALL.map(|pane| {
             let window = self.windows[pane.index()].as_ref()?;
@@ -790,12 +784,23 @@ fn make_surface(
         .map_err(|error| format!("no surface for the {pane:?} pane: {error}"))
 }
 
-/// The adapter that WGPU_ADAPTER_NAME names, or else wgpu's choice for the surface, which
-/// WGPU_POWER_PREF steers. A CPU renderer is refused unless named: lavapipe can be installed
-/// beside a GPU's driver, and recovering onto it would leave the session slow for good.
+/// The instance devices are made on: Vulkan, on which the shell is tested, unless WGPU_BACKEND
+/// chooses another.
+fn instance() -> wgpu::Instance {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        descriptor.backends = wgpu::Backends::VULKAN;
+    }
+    wgpu::Instance::new(descriptor)
+}
+
+/// The adapter that WGPU_ADAPTER_NAME names, or else wgpu's choice, which WGPU_POWER_PREF
+/// steers; one that can draw to the surface, if there is one. A CPU renderer is refused unless
+/// named: lavapipe can be installed beside a GPU's driver, and recovering onto it would leave the
+/// session slow for good.
 fn choose_adapter(
     instance: &wgpu::Instance,
-    surface: &wgpu::Surface<'_>,
+    surface: Option<&wgpu::Surface<'_>>,
 ) -> Result<wgpu::Adapter, String> {
     // Not `wgpu::util::initialize_adapter_from_env`, which panics when no adapter has the name,
     // as while a reset GPU has not come back.
@@ -804,14 +809,17 @@ fn choose_adapter(
         return pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
             .into_iter()
             .find(|adapter| {
-                adapter.is_surface_supported(surface)
+                surface.is_none_or(|surface| adapter.is_surface_supported(surface))
                     && adapter.get_info().name.to_lowercase().contains(&name)
             })
-            .ok_or_else(|| format!("no GPU adapter named {name:?} can draw to the panes"));
+            .ok_or_else(|| match surface {
+                Some(_) => format!("no GPU adapter named {name:?} can draw to the panes"),
+                None => format!("no GPU adapter is named {name:?}"),
+            });
     }
     let options = wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::from_env().unwrap_or_default(),
-        compatible_surface: Some(surface),
+        compatible_surface: surface,
         ..Default::default()
     };
     let adapter = pollster::block_on(instance.request_adapter(&options))
@@ -824,6 +832,41 @@ fn choose_adapter(
         ));
     }
     Ok(adapter)
+}
+
+/// A device on the adapter whose images take the largest textures and staging buffers it allows.
+fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    // No memory budget threshold: wgpu predicts against the heap it expects, and on the RTX
+    // mapped buffers prefer a small host-visible heap without resizable BAR, so a threshold at
+    // 90% refused uploads, swapchains and this request itself. It is instance-wide.
+    let supported = adapter.limits();
+    let descriptor = wgpu::DeviceDescriptor {
+        required_limits: wgpu::Limits {
+            max_texture_dimension_2d: supported.max_texture_dimension_2d,
+            max_buffer_size: supported.max_buffer_size,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    pollster::block_on(adapter.request_device(&descriptor))
+        .map_err(|error| format!("no GPU device: {error}"))
+}
+
+/// Evaluation on a device of its own, drawing to no pane, as a render from the command line
+/// uses, and the name of the adapter it is on. The adapter is chosen as the panes' is.
+///
+/// wgpu's handler for errors no scope captured stays, and panics: evaluation and its read back
+/// capture their own, so another is a bug, and a render must stop on it rather than write what
+/// the GPU never ran.
+pub fn headless_evaluation() -> Result<(GpuEvaluation, String), String> {
+    let adapter = choose_adapter(&instance(), None)?;
+    let (device, queue) = request_device(&adapter)?;
+    // Before any other call on the device, as for the panes'.
+    let lost = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&lost);
+    device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Relaxed));
+    let evaluation = GpuEvaluation::new(&device, &queue, lost);
+    Ok((evaluation, adapter.get_info().name))
 }
 
 /// Errors logged in full; later ones are only counted, so a bug repeated every frame does not
@@ -898,22 +941,8 @@ impl Device {
         generation: u64,
         waker: &Waker,
     ) -> Result<Device, String> {
-        let adapter = choose_adapter(instance, surface)?;
-        // Images take the largest textures and staging buffers the adapter allows.
-        // No memory budget threshold: wgpu predicts against the heap it expects, and on the RTX
-        // mapped buffers prefer a small host-visible heap without resizable BAR, so a threshold
-        // at 90% refused uploads, swapchains and this request itself. It is instance-wide.
-        let supported = adapter.limits();
-        let descriptor = wgpu::DeviceDescriptor {
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: supported.max_texture_dimension_2d,
-                max_buffer_size: supported.max_buffer_size,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))
-            .map_err(|error| format!("no GPU device: {error}"))?;
+        let adapter = choose_adapter(instance, Some(surface))?;
+        let (device, queue) = request_device(&adapter)?;
         // Before any other call on the device: wgpu notices a loss only when a call reaches the
         // driver, so with nothing in between, none goes unnoticed.
         let lost = ErrorCounter::install(&device, errors, generation, waker);

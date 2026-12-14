@@ -90,10 +90,9 @@ fn main() {
     } else {
         EvaluationDevice::Gpu
     };
-    // Before Qt starts, so that a render needs no display. On the CPU until a headless GPU device
-    // arrives.
+    // Before Qt starts, so that a render needs no display.
     if arguments.first().is_some_and(|flag| flag == "--render") {
-        std::process::exit(render::run(&arguments[1..]));
+        std::process::exit(render::run(device, &arguments[1..]));
     }
     let mut project = None;
     let check = match &arguments[..] {

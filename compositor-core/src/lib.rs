@@ -47,7 +47,7 @@ pub use evaluate::{
     DeviceLost, EvalError, Evaluator, GpuEvaluation, GpuImage, Recorded, ResultKey, result_key,
 };
 pub use files::{Files, Pattern, Reading, Scan, input_range, readings};
-pub use gpu::{FrameCheck, FrameTiming, GpuMemory, NativeWindow, PaneSize};
+pub use gpu::{FrameCheck, FrameTiming, GpuMemory, NativeWindow, PaneSize, headless_evaluation};
 pub use image::{Channel, Chromaticities, Image, ImageInfo, Oversize, Plane, Warning, Window};
 pub use network::{
     Assignment, Changes, ConnectionError, InputSlot, MAX_SLOTS, Marks, Missing, Network, Node,

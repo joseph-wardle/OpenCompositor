@@ -52,25 +52,25 @@ fn run(evaluator: &mut Evaluator, gpu: &mut GpuEvaluation, key: &ResultKey) -> G
         .expect("the request runs on the GPU")
 }
 
-/// The channel's values over the data window. The read back waits for every earlier submission,
-/// so evaluation is idle afterwards: its completion callbacks have run.
-fn read_back(gpu: &GpuEvaluation, image: &GpuImage, channel: Channel) -> Vec<f32> {
-    let texture = image
-        .texture(channel)
-        .expect("a texture over the data window");
-    let window = image.info().data_window;
-    let values: Vec<f32> = headless::readback(&gpu.device, &gpu.queue, texture)
-        .chunks_exact(texture.width() as usize)
-        .take(window.height as usize)
-        .flat_map(|row| &row[..window.width as usize])
-        .copied()
-        .collect();
+/// The image as a render reads it back. The read back waits for every earlier submission, so
+/// evaluation is idle afterwards: its completion callbacks have run.
+fn read_back_image(gpu: &GpuEvaluation, image: &GpuImage) -> Image {
+    // Named only by a failure.
+    let origin = key(&chain([reader("read back")]), 1);
+    let image = (gpu.read_back(&origin, image, || false))
+        .expect("nothing stops it")
+        .expect("the image is read back");
     assert_eq!(
         gpu.idle(),
         Ok(true),
         "evaluation's work completed before the read back"
     );
-    values
+    image
+}
+
+/// The channel's values over the data window, read back.
+fn read_back(gpu: &GpuEvaluation, image: &GpuImage, channel: Channel) -> Vec<f32> {
+    read_back_image(gpu, image).plane(channel).to_vec()
 }
 
 /// Values for every sample of an image of `count` samples: the special values Exposure must
@@ -1354,4 +1354,65 @@ fn a_request_recorded_on_a_destroyed_device_fails_as_lost_rather_than_rejected()
         "{failed:?}"
     );
     assert!(gpu.retained_keys().is_empty());
+}
+
+#[test]
+fn a_read_back_in_bands_of_rows_is_the_image_with_its_shared_planes_still_shared() {
+    // Rows of four samples are padded to the copy alignment, so each buffer holds three of the
+    // image's seven rows.
+    let (device, queue) = headless::device_with(wgpu::Limits {
+        max_buffer_size: 3 * u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
+        ..Default::default()
+    });
+    let mut gpu = GpuEvaluation::new(&device, &queue, Arc::default());
+    let colour = finite_plane(4 * 7, 0);
+    let source = image(
+        4,
+        7,
+        [
+            colour.clone(),
+            colour.clone(),
+            colour,
+            finite_plane(4 * 7, 1),
+        ],
+    );
+
+    let (uploaded, _) = through(&mut gpu, &source, &[gain(2.0, Channel::A, Channel::A)]);
+    let read = read_back_image(&gpu, &uploaded);
+
+    assert_eq!(read, source);
+    let plane = |channel| read.plane(channel);
+    assert!(Plane::ptr_eq(plane(Channel::R), plane(Channel::G)));
+    assert!(Plane::ptr_eq(plane(Channel::R), plane(Channel::B)));
+    assert!(!Plane::ptr_eq(plane(Channel::R), plane(Channel::A)));
+}
+
+#[test]
+fn the_empty_image_reads_back_without_the_gpu() {
+    let (device, queue) = headless::device();
+    let gpu = GpuEvaluation::new(&device, &queue, Arc::new(AtomicBool::new(true)));
+    let origin = key(&chain([reader("a.png")]), 1);
+
+    let read = gpu.read_back(&origin, &GpuImage::empty(), || true);
+
+    assert_eq!(read.unwrap().unwrap(), Image::empty());
+}
+
+#[test]
+fn a_stopped_read_back_reads_nothing_and_a_lost_one_fails_as_lost() {
+    let path = directory("read-back").join("image.png");
+    write_png(&path, 255);
+    let (device, queue) = headless::device();
+    let lost = Arc::default();
+    let mut gpu = GpuEvaluation::new(&device, &queue, Arc::clone(&lost));
+    let key = key(&chain([reader(&path), exposure(Some(1.0))]), 2);
+    let image = run(&mut Evaluator::new(), &mut gpu, &key);
+
+    assert!(gpu.read_back(&key, &image, || true).is_none());
+    lost.store(true, Ordering::Relaxed);
+    let failed = gpu.read_back(&key, &image, || false).unwrap();
+    assert!(
+        matches!(&failed, Err(EvalError::GpuLost { origin }) if *origin == key),
+        "{failed:?}"
+    );
 }
