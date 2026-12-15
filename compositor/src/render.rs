@@ -8,8 +8,8 @@ use std::ffi::OsString;
 use std::time::Instant;
 
 use opencompositor_core::{
-    EXR_ENCODING, EvaluationDevice, Evaluator, Frames, Report, Session, headless_evaluation,
-    render, writers,
+    EvaluationDevice, Evaluator, Frames, RenderError, Rendered, Report, Session,
+    headless_evaluation, render, writer_named, writers,
 };
 
 use crate::absolute;
@@ -32,10 +32,16 @@ pub fn run(device: EvaluationDevice, arguments: &[OsString]) -> i32 {
     }
     let frames = match frames.map_or_else(|| Frames::of_stage(&session), Ok) {
         Ok(frames) => frames,
+        Err(error @ RenderError::StageRange(_)) => {
+            return failed(&format!("{error}; give --frames"));
+        }
         Err(error) => return failed(&error),
     };
     let network = session.network();
-    let writers = match writers(network, &names) {
+    let named: Result<Vec<_>, _> = (names.iter())
+        .map(|name| writer_named(network, name))
+        .collect();
+    let writers = match named.and_then(|named| writers(network, &named)) {
         Ok(writers) => writers,
         Err(error) => return failed(&error),
     };
@@ -56,11 +62,7 @@ pub fn run(device: EvaluationDevice, arguments: &[OsString]) -> i32 {
         &mut Evaluator::new(),
         gpu.as_mut().map(|(evaluation, _)| evaluation),
         &mut |report| match report {
-            Report::Warning {
-                writer,
-                frame,
-                warning,
-            } => eprintln!("warning: {writer}: {warning} (from frame {frame})"),
+            Report::Warning(warning) => eprintln!("warning: {warning}"),
             Report::Wrote {
                 writer,
                 frame,
@@ -74,15 +76,14 @@ pub fn run(device: EvaluationDevice, arguments: &[OsString]) -> i32 {
     );
     match rendered {
         Ok(_) => {
-            let count = writers.len();
-            let plural = if count == 1 { "" } else { "s" };
-            let on = gpu.map_or_else(|| "the CPU".to_owned(), |(_, adapter)| adapter);
-            println!(
-                "wrote {written} frames of {count} Writer{plural}, frames {} to {}, as {EXR_ENCODING}, on {on}, in {:.1} s",
-                frames.first,
-                frames.last,
-                start.elapsed().as_secs_f64()
-            );
+            let rendered = Rendered {
+                written,
+                writers: writers.len(),
+                frames,
+                device: gpu.map_or_else(|| "the CPU".to_owned(), |(_, adapter)| adapter),
+                elapsed: start.elapsed(),
+            };
+            println!("{rendered}");
             0
         }
         Err(error) => failed(&error),

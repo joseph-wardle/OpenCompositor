@@ -37,8 +37,8 @@ pub mod bench {
 }
 
 pub use app::{
-    Anchor, Answer, App, Command, Displayed, Event, FileIntent, Input, Key, Leave, Notice, Pane,
-    Question, Request,
+    Anchor, Answer, App, Command, Displayed, Event, FileIntent, Input, Key, Leave, Message, Notice,
+    Pane, Question, RenderEnd, RenderProgress, Request, Severity,
 };
 pub use compile::InvalidConnection;
 pub use details::{Detail, Fact, lacks, warnings};
@@ -65,7 +65,8 @@ pub use playback::{
 };
 pub use read::{MAX_PIXELS, ReadError, Refusal, read_image};
 pub use render::{
-    Failure, Frames, FramesError, RenderError, RenderRefusal, Report, render, writers,
+    Failure, Frames, FramesError, RenderError, RenderRefusal, RenderWarning, Rendered, Report,
+    render, writer_named, writers,
 };
 pub use session::{
     EditError, FileError, KeyState, NameError, Property, PropertyError, RefusedConnection,

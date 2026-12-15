@@ -25,7 +25,7 @@ use cxx_qt::{QMetaObjectConnectionGuard, Threading};
 use cxx_qt_lib::{QList, QString, QStringList};
 use opencompositor_core::{
     Access, App, Command, Direction, EXPOSURE_STEP, EvaluationDevice, Event, FileIntent,
-    FrameCheck, FrameTiming, MAX_EXPOSURE, Notice, Pane, Request, Session, Slot,
+    FrameCheck, FrameTiming, MAX_EXPOSURE, Notice, Pane, Request, Session, Severity, Slot,
 };
 
 use crate::check::Seen;
@@ -64,6 +64,7 @@ pub struct Widgets {
     pub caption: *mut ffi::QLabel,
     /// At the status bar's right, while the GPU is unavailable or has reported errors.
     pub gpu_label: *mut ffi::QLabel,
+    pub render_dialog: *mut ffi::RenderDialog,
     pub undo: *mut ffi::QAction,
     pub redo: *mut ffi::QAction,
 }
@@ -185,6 +186,10 @@ fn main() {
         "",
         Command::Reload,
     );
+    // SAFETY: the file menu is live.
+    unsafe { ffi::add_separator(file_menu) };
+    // D, since Read Files has R.
+    add(file_menu, "Ren&der", "", Command::Render);
     // SAFETY: the file menu is live.
     unsafe { ffi::add_separator(file_menu) };
     add(file_menu, "&Quit", "Ctrl+Q", Command::Quit);
@@ -317,6 +322,8 @@ fn main() {
     let creation_menu = unsafe { ffi::new_creation_menu(window_ptr, creation::chosen) };
     // SAFETY: the window is live; it owns the label.
     let gpu_label = unsafe { ffi::new_permanent_status(window_ptr) };
+    // SAFETY: the window is live; it owns the dialog.
+    let render_dialog = unsafe { ffi::new_render_dialog(window_ptr, render_cancelled) };
     WIDGETS.with(|cell| {
         cell.set(Widgets {
             window: window_ptr,
@@ -327,6 +334,7 @@ fn main() {
             strip,
             caption,
             gpu_label,
+            render_dialog,
             undo,
             redo,
         })
@@ -429,7 +437,12 @@ fn run_command(index: usize) {
         COMMANDS.with(|cell| cell.get().expect("menus are made before the event loop")[index]);
     if matches!(
         command,
-        Command::New | Command::Open | Command::Save | Command::SaveAs | Command::Quit
+        Command::New
+            | Command::Open
+            | Command::Save
+            | Command::SaveAs
+            | Command::Render
+            | Command::Quit
     ) {
         ffi::commit_focused_field();
     }
@@ -558,8 +571,36 @@ pub fn perform(request: Request) {
             let (_, answer) = answers.swap_remove(chosen.min(answers.len() - 1));
             dispatch(Event::Answered(answer));
         }
+        Request::ShowMessage(message) => {
+            let severity = match message.severity {
+                Severity::Warning => ffi::MessageSeverity::Warning,
+                Severity::Error => ffi::MessageSeverity::Error,
+            };
+            let [text, detail] = [&message.text, &message.detail].map(QString::from);
+            // SAFETY: the window is live.
+            unsafe { ffi::show_message(widgets.window, severity, &text, &detail) };
+        }
+        // SAFETY: the window owns the dialog, and lives as long as it.
+        Request::ShowRenderProgress(Some(progress)) => unsafe {
+            let count = |files: usize| i32::try_from(files).unwrap_or(i32::MAX);
+            ffi::show_render_progress(
+                widgets.render_dialog,
+                &QString::from(&progress.text),
+                count(progress.written),
+                count(progress.total),
+                progress.cancelling,
+            )
+        },
+        // SAFETY: as above.
+        Request::ShowRenderProgress(None) => unsafe {
+            ffi::close_render_dialog(widgets.render_dialog)
+        },
         Request::Quit => ffi::exit(0),
     }
+}
+
+fn render_cancelled() {
+    dispatch(Event::RenderCancelled);
 }
 
 /// One whose timer fires after the app has dropped dispatches to nothing.
@@ -581,7 +622,11 @@ fn receive(notice: Notice) {
             window: evaluated.data_window(),
             received,
         }),
-        Notice::DeviceLost { .. } | Notice::Scanned { .. } | Notice::Copied(_) => None,
+        Notice::DeviceLost { .. }
+        | Notice::Scanned { .. }
+        | Notice::Copied(_)
+        | Notice::Rendering(_)
+        | Notice::RenderEnded(_) => None,
     };
     dispatch(Event::from(notice));
     if lost {

@@ -26,6 +26,7 @@
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QListWidget>
 #include <QtWidgets/QMessageBox>
+#include <QtWidgets/QProgressBar>
 #include <QtWidgets/QMenuBar>
 #include <QtWidgets/QProxyStyle>
 #include <QtWidgets/QPushButton>
@@ -1549,6 +1550,52 @@ size_t ask(QMainWindow *window, const QString &text, const QString &detail,
     if (clicked == buttons.end()) return answers.size() - 1;
     return clicked - buttons.begin();
 }
+void show_message(QMainWindow *window, MessageSeverity severity, const QString &text,
+                  const QString &detail) {
+    QMessageBox box(window);
+    box.setIcon(severity == MessageSeverity::Error ? QMessageBox::Critical : QMessageBox::Warning);
+    box.setText(text);
+    box.setInformativeText(detail);
+    box.setStandardButtons(QMessageBox::Ok);
+    box.exec();
+}
+
+RenderDialog::RenderDialog(rust::Fn<void()> cancelled, QWidget *parent)
+    : QDialog(parent), cancelled(cancelled), label(new QLabel), bar(new QProgressBar),
+      cancel(new QPushButton) {
+    setWindowTitle(QStringLiteral("Render"));
+    // Every window, the floating docks among them, so that nothing is edited during a render.
+    setWindowModality(Qt::ApplicationModal);
+    bar->setMinimumWidth(360);
+    auto *buttons = new QHBoxLayout;
+    buttons->addStretch();
+    buttons->addWidget(cancel);
+    auto *layout = new QVBoxLayout(this);
+    layout->addWidget(label);
+    layout->addWidget(bar);
+    layout->addLayout(buttons);
+    QObject::connect(cancel, &QPushButton::clicked, this, [this] { this->cancelled(); });
+}
+void RenderDialog::show_progress(const QString &text, int written, int total, bool cancelling) {
+    label->setText(text);
+    bar->setRange(0, total);
+    bar->setValue(written);
+    cancel->setText(cancelling ? QStringLiteral("Cancelling…") : QStringLiteral("Cancel"));
+    cancel->setEnabled(!cancelling);
+    if (!isVisible()) show();
+}
+void RenderDialog::reject() { cancelled(); }
+
+RenderDialog *new_render_dialog(QMainWindow *window, rust::Fn<void()> cancelled) {
+    auto *dialog = new RenderDialog(cancelled, window);
+    dialog->hide();
+    return dialog;
+}
+void show_render_progress(RenderDialog *dialog, const QString &text, int written, int total,
+                          bool cancelling) {
+    dialog->show_progress(text, written, total, cancelling);
+}
+void close_render_dialog(RenderDialog *dialog) { dialog->hide(); }
 // Ends the edit in a focused text field, so that what was typed is applied first.
 void commit_focused_field() {
     QWidget *focus = QApplication::focusWidget();
