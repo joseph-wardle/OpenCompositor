@@ -9,9 +9,10 @@ use std::fs::File;
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::details::{Detail, lacks, warnings};
-use crate::encode::{EncodeError, encode_exr};
+use crate::encode::{EXR_ENCODING, EncodeError, encode_exr};
 use crate::evaluate::{EvalError, Evaluator, GpuEvaluation, ResultKey, result_key};
 use crate::files::{Files, Pattern, Scan, readings};
 use crate::image::Image;
@@ -102,14 +103,18 @@ impl fmt::Display for FramesError {
     }
 }
 
-/// The Writers named, or with no names every active Writer, in the network's order. An unknown
-/// or inactive name is refused, and so is having no active Writer at all.
-pub fn writers(network: &Network, names: &[&str]) -> Result<Vec<NodeId>, RenderError> {
+/// The Writers among the nodes chosen, or if none is a Writer every active one, in the
+/// network's order: other nodes chosen are left out, as a selection holding a whole branch has
+/// them. A chosen Writer that is inactive is refused, and so is having no active Writer at all.
+pub fn writers(network: &Network, chosen: &[NodeId]) -> Result<Vec<NodeId>, RenderError> {
     let all: Vec<(NodeId, &str, bool)> = (network.nodes())
         .filter(|(_, node)| node.kind == NodeKind::Writer)
         .map(|(id, node)| (id, node.name(), node.is_active()))
         .collect();
-    if names.is_empty() {
+    let picked: Vec<_> = (all.iter())
+        .filter(|(id, ..)| chosen.contains(id))
+        .collect();
+    if picked.is_empty() {
         let active: Vec<NodeId> = (all.iter())
             .filter(|&&(_, _, active)| active)
             .map(|&(id, ..)| id)
@@ -120,33 +125,81 @@ pub fn writers(network: &Network, names: &[&str]) -> Result<Vec<NodeId>, RenderE
         }
         return Ok(active);
     }
-    let mut chosen = Vec::new();
-    for &name in names {
-        match all.iter().find(|&&(_, writer, _)| writer == name) {
-            Some(&(id, _, true)) if !chosen.contains(&id) => chosen.push(id),
-            Some((_, _, true)) => {}
-            Some((_, _, false)) => return Err(RenderError::InactiveWriter(name.to_owned())),
-            None => return Err(RenderError::UnknownWriter(name.to_owned())),
-        }
+    if let Some((_, name, _)) = picked.iter().find(|&&&(_, _, active)| !active) {
+        return Err(RenderError::InactiveWriter((*name).to_owned()));
     }
-    Ok(chosen)
+    Ok(picked.iter().map(|&&(id, ..)| id).collect())
 }
 
-/// What a render tells its caller as it goes.
-#[derive(Debug)]
-pub enum Report<'a> {
-    /// Something that may make a Writer's image other than meant, the first time it occurs.
-    Warning {
-        writer: &'a str,
-        frame: i64,
-        warning: &'a str,
-    },
+/// The Writer of that name, as the command line names one.
+pub fn writer_named(network: &Network, name: &str) -> Result<NodeId, RenderError> {
+    (network.nodes())
+        .find(|(_, node)| node.kind == NodeKind::Writer && node.name() == name)
+        .map(|(id, _)| id)
+        .ok_or_else(|| RenderError::UnknownWriter(name.to_owned()))
+}
+
+/// What a render tells its caller as it goes, owned so that it can go to another thread.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Report {
+    Warning(RenderWarning),
     /// A frame's file, written in full.
     Wrote {
-        writer: &'a str,
+        writer: String,
         frame: i64,
-        file: &'a Path,
+        file: PathBuf,
     },
+}
+
+/// Something that may make a Writer's image other than meant, at the first frame it occurs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderWarning {
+    pub writer: String,
+    pub frame: i64,
+    pub warning: String,
+}
+
+impl fmt::Display for RenderWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let RenderWarning {
+            writer,
+            frame,
+            warning,
+        } = self;
+        write!(f, "{writer}: {warning} (from frame {frame})")
+    }
+}
+
+/// A render that wrote every frame, as its summary words it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rendered {
+    /// Files written, one for each Writer at each frame.
+    pub written: usize,
+    pub writers: usize,
+    pub frames: Frames,
+    /// The GPU adapter's name, or "the CPU".
+    pub device: String,
+    pub elapsed: Duration,
+}
+
+impl fmt::Display for Rendered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Rendered {
+            written,
+            writers,
+            frames,
+            device,
+            elapsed,
+        } = self;
+        let plural = if *writers == 1 { "" } else { "s" };
+        write!(
+            f,
+            "wrote {written} frames of {writers} Writer{plural}, frames {} to {}, as {EXR_ENCODING}, on {device}, in {:.1} s",
+            frames.first,
+            frames.last,
+            elapsed.as_secs_f64()
+        )
+    }
 }
 
 /// Writes each Writer's image at each frame to its file, frame by frame and within a frame
@@ -167,7 +220,7 @@ pub fn render(
     frames: Frames,
     evaluator: &mut Evaluator,
     mut gpu: Option<&mut GpuEvaluation>,
-    report: &mut dyn FnMut(Report<'_>),
+    report: &mut dyn FnMut(Report),
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<Option<()>, RenderError> {
     let files = scan(network, writers, frames)?;
@@ -181,11 +234,11 @@ pub fn render(
                     .or_default()
                     .insert(warning.clone())
                 {
-                    report(Report::Warning {
-                        writer: &output.name,
+                    report(Report::Warning(RenderWarning {
+                        writer: output.name.clone(),
                         frame,
-                        warning: &warning,
-                    });
+                        warning,
+                    }));
                 }
             };
             let at = frame as f64;
@@ -226,9 +279,9 @@ pub fn render(
                 warn("values beyond half's range are written as infinities".to_owned());
             }
             report(Report::Wrote {
-                writer: &output.name,
+                writer: output.name.clone(),
                 frame,
-                file: &file,
+                file,
             });
         }
     }
@@ -507,10 +560,7 @@ impl fmt::Display for RenderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RenderError::StageRange(error) => {
-                write!(
-                    f,
-                    "the stage's frame range was refused ({error}); give --frames"
-                )
+                write!(f, "the stage's frame range was refused ({error})")
             }
             RenderError::NoWholeFrame { first, last } => {
                 write!(f, "the frame range {first} to {last} has no whole frame")

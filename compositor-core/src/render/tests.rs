@@ -63,11 +63,7 @@ fn run_on(
         gpu,
         &mut |report| {
             reports.push(match report {
-                Report::Warning {
-                    writer,
-                    frame,
-                    warning,
-                } => format!("{writer}: {warning} (from frame {frame})"),
+                Report::Warning(warning) => warning.to_string(),
                 Report::Wrote {
                     writer,
                     frame,
@@ -286,27 +282,75 @@ fn a_stage_renders_its_whole_frames() {
 }
 
 #[test]
-fn every_active_writer_renders_unless_writers_are_named() {
+fn every_active_writer_renders_unless_writers_are_chosen() {
     let mut inactive = writer("Write2", None);
     inactive.deactivate();
     let network = graph(
-        [writer("Write1", None), inactive, writer("Write3", None)],
+        [
+            writer("Write1", None),
+            inactive,
+            writer("Write3", None),
+            reader(Path::new("/in.exr")),
+        ],
         &[],
     );
 
     assert_eq!(writers(&network, &[]).unwrap(), [NodeId(1), NodeId(3)]);
+    // Other nodes chosen are left out, and without a Writer among them every active one renders.
     assert_eq!(
-        writers(&network, &["Write3", "Write1", "Write3"]).unwrap(),
-        [NodeId(3), NodeId(1)]
+        writers(&network, &[NodeId(4)]).unwrap(),
+        [NodeId(1), NodeId(3)]
+    );
+    assert_eq!(
+        writers(&network, &[NodeId(3), NodeId(4), NodeId(1), NodeId(3)]).unwrap(),
+        [NodeId(1), NodeId(3)],
+        "in the network's order, once each"
     );
     assert!(matches!(
-        writers(&network, &["Write2"]),
+        writers(&network, &[NodeId(1), NodeId(2)]),
         Err(RenderError::InactiveWriter(name)) if name == "Write2"
     ));
+}
+
+#[test]
+fn a_writer_is_named_only_by_a_writer() {
+    let network = graph([writer("Write1", None), reader(Path::new("/in.exr"))], &[]);
+
+    assert_eq!(writer_named(&network, "Write1").unwrap(), NodeId(1));
+    let reader_name = network.node(NodeId(2)).unwrap().name().to_owned();
     assert!(matches!(
-        writers(&network, &["Reader"]),
-        Err(RenderError::UnknownWriter(name)) if name == "Reader"
+        writer_named(&network, &reader_name),
+        Err(RenderError::UnknownWriter(name)) if name == reader_name
     ));
+}
+
+#[test]
+fn the_summary_and_warnings_read_as_the_command_line_prints_them() {
+    let rendered = Rendered {
+        written: 300,
+        writers: 2,
+        frames: frames(1001, 1150),
+        device: "the CPU".to_owned(),
+        elapsed: Duration::from_millis(18_340),
+    };
+    assert_eq!(
+        rendered.to_string(),
+        format!(
+            "wrote 300 frames of 2 Writers, frames 1001 to 1150, as {EXR_ENCODING}, on the CPU, in 18.3 s"
+        )
+    );
+    let one = Rendered {
+        written: 1,
+        writers: 1,
+        ..rendered
+    };
+    assert!(one.to_string().starts_with("wrote 1 frames of 1 Writer, "));
+    let warning = RenderWarning {
+        writer: "Write1".to_owned(),
+        frame: 1003,
+        warning: "is straight".to_owned(),
+    };
+    assert_eq!(warning.to_string(), "Write1: is straight (from frame 1003)");
 }
 
 #[test]

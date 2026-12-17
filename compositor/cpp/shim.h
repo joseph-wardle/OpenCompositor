@@ -6,6 +6,7 @@
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtGui/QAction>
+#include <QtWidgets/QDialog>
 #include <QtWidgets/QDockWidget>
 #include <QtWidgets/QFrame>
 #include <QtWidgets/QLabel>
@@ -29,6 +30,7 @@ struct PanelRow;
 struct PanelGesture;
 enum class PanelGestureKind : uint8_t;
 enum class RowKind : uint8_t;
+enum class MessageSeverity : uint8_t;
 enum class RowKeys : uint8_t;
 struct TimebarData;
 struct TimebarGesture;
@@ -37,6 +39,8 @@ class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLineEdit;
+class QProgressBar;
+class QPushButton;
 class QListWidget;
 class QListWidgetItem;
 class QScrollArea;
@@ -194,6 +198,23 @@ class CreationMenu : public QFrame {
     QListWidget *list;
 };
 
+// The render's progress, open from the click until the app closes it. Not QProgressDialog, whose
+// Cancel, Escape and close all hide it at once, while the render may still be removing its
+// interrupted file: here each only tells Rust, and the dialog stays.
+class RenderDialog : public QDialog {
+  public:
+    RenderDialog(rust::Fn<void()> cancelled, QWidget *parent);
+    void show_progress(const QString &text, int written, int total, bool cancelling);
+    // Escape, and closing it, which QDialog turns into a rejection.
+    void reject() override;
+
+  private:
+    rust::Fn<void()> cancelled;
+    QLabel *label;
+    QProgressBar *bar;
+    QPushButton *cancel;
+};
+
 void new_application();
 int exec();
 void exit(int code);
@@ -247,6 +268,12 @@ QString choose_project(QMainWindow *window);
 QString choose_save_as(QMainWindow *window, const QString &suggested);
 size_t ask(QMainWindow *window, const QString &text, const QString &detail,
            const QStringList &answers);
+void show_message(QMainWindow *window, MessageSeverity severity, const QString &text,
+                  const QString &detail);
+RenderDialog *new_render_dialog(QMainWindow *window, rust::Fn<void()> cancelled);
+void show_render_progress(RenderDialog *dialog, const QString &text, int written, int total,
+                          bool cancelling);
+void close_render_dialog(RenderDialog *dialog);
 void commit_focused_field();
 QByteArray encode_name(const QString &path);
 QString decode_name(rust::Slice<const uint8_t> name);

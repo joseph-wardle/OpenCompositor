@@ -204,6 +204,16 @@ struct Device {
     lost: Arc<AtomicBool>,
 }
 
+/// The panes' device, as [`Gpu::shared_device`] hands it out, with its adapter's name.
+#[derive(Debug)]
+pub(crate) struct SharedDevice {
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    /// Set by the device's lost callback.
+    pub(crate) lost: Arc<AtomicBool>,
+    pub(crate) adapter: String,
+}
+
 #[derive(Debug)]
 struct PaneSurface {
     surface: wgpu::Surface<'static>,
@@ -280,6 +290,18 @@ impl Gpu {
 
     pub(crate) fn has_device(&self) -> bool {
         self.device.is_some()
+    }
+
+    /// The device, for evaluation of its own beside the worker's, as a render's; `None` without
+    /// one. Its errors are counted and its loss noticed as the worker's are.
+    pub(crate) fn shared_device(&self) -> Option<SharedDevice> {
+        let device = self.device.as_ref()?;
+        Some(SharedDevice {
+            device: device.device.clone(),
+            queue: device.queue.clone(),
+            lost: Arc::clone(&device.lost),
+            adapter: device.adapter.get_info().name,
+        })
     }
 
     /// Whether the pane has a configured surface to draw to.

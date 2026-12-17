@@ -66,7 +66,7 @@ fn app_with_every_notice() -> (
         Notice::Scanned { sequence, scan } => {
             let _ = scanned.send((sequence, scan));
         }
-        Notice::DeviceLost { .. } => {}
+        Notice::DeviceLost { .. } | Notice::Rendering(_) | Notice::RenderEnded(_) => {}
     });
     let size = PaneSize {
         width: 400,
@@ -2255,3 +2255,4 @@ fn the_input_range_spans_the_viewed_sequence_moved_by_its_offset_and_playback_ke
 }
 
 mod project;
+mod rendering;

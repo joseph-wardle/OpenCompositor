@@ -203,6 +203,14 @@ pub mod ffi {
         Elsewhere,
     }
 
+    /// How a message box is marked.
+    #[derive(Debug)]
+    #[repr(u8)]
+    enum MessageSeverity {
+        Warning,
+        Error,
+    }
+
     #[derive(Debug)]
     #[repr(u8)]
     enum RowKind {
@@ -363,6 +371,8 @@ pub mod ffi {
         type CreationMenu;
         #[allow(missing_debug_implementations)]
         type ViewerStrip;
+        #[allow(missing_debug_implementations)]
+        type RenderDialog;
 
         fn new_application();
         fn exec() -> i32;
@@ -500,6 +510,27 @@ pub mod ffi {
             detail: &QString,
             answers: &QStringList,
         ) -> usize;
+        /// Runs a modal message box marked as `severity`, closed with OK.
+        unsafe fn show_message(
+            window: *mut QMainWindow,
+            severity: MessageSeverity,
+            text: &QString,
+            detail: &QString,
+        );
+        /// The render's dialog, hidden, which the window owns. Its Cancel, Escape and closing it
+        /// call `cancelled`, and leave it open.
+        unsafe fn new_render_dialog(window: *mut QMainWindow, cancelled: fn())
+        -> *mut RenderDialog;
+        /// Shows the dialog, application-modal, with the text and a bar at `written` of `total`,
+        /// and Cancel disabled as "Cancelling…" once `cancelling`.
+        unsafe fn show_render_progress(
+            dialog: *mut RenderDialog,
+            text: &QString,
+            written: i32,
+            total: i32,
+            cancelling: bool,
+        );
+        unsafe fn close_render_dialog(dialog: *mut RenderDialog);
         /// Takes the keyboard from a focused text field, which applies what was typed in it.
         fn commit_focused_field();
         /// A path as the file system names it.

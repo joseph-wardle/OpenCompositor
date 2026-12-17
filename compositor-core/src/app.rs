@@ -24,16 +24,20 @@ use crate::playback::{
     Direction, FrameMark, Frames, MAX_MARKED_FRAMES, Playback, PlaybackMode, RangeSource, Timebar,
     ntsc_rate,
 };
+use crate::render::Report;
 use crate::session::{EditError, Session};
 use crate::viewer::{EXPOSURE_STEP, Zoom};
 use crate::viewer_cache::{ViewerCache, ViewerCopy};
 use crate::worker::{Evaluated, EvaluationDevice, Job, ViewerError, Worker};
 
 mod project;
+mod rendering;
 mod viewing;
 
 pub use project::{Answer, Leave, Question};
 use project::{Autosave, project_name};
+use rendering::Rendering;
+pub use rendering::{RenderEnd, RenderProgress};
 pub use viewing::Displayed;
 use viewing::{Asked, Shown, Viewing};
 
@@ -164,6 +168,12 @@ pub enum Event {
     Started,
     /// The time to autosave if the project has been left alone, after [`Request::Autosave`].
     Autosave,
+    /// What the render reported, on its own thread.
+    Rendering(Report),
+    /// The render's thread ended, as said.
+    RenderEnded(RenderEnd),
+    /// The artist cancelled the render in its dialog, which stays until it has ended.
+    RenderCancelled,
 }
 
 /// What another thread, or wgpu inside a call, tells the GUI thread through the waker
@@ -184,6 +194,9 @@ pub enum Notice {
         sequence: Pattern,
         scan: io::Result<Scan>,
     },
+    Rendering(Report),
+    /// The last a render's thread tells.
+    RenderEnded(RenderEnd),
 }
 
 impl From<Notice> for Event {
@@ -193,6 +206,8 @@ impl From<Notice> for Event {
             Notice::Copied(copy) => Event::Copied(copy),
             Notice::DeviceLost { generation, at } => Event::DeviceLost { generation, at },
             Notice::Scanned { sequence, scan } => Event::Scanned { sequence, scan },
+            Notice::Rendering(report) => Event::Rendering(report),
+            Notice::RenderEnded(end) => Event::RenderEnded(end),
         }
     }
 }
@@ -282,6 +297,12 @@ pub enum Request {
     },
     /// Ask the question in a dialog, then dispatch [`Event::Answered`] with the answer chosen.
     Ask(Question),
+    /// Tell the artist something in a dialog closed with OK.
+    ShowMessage(Message),
+    /// Show the render's modal dialog as given, opening it if closed, and dispatch
+    /// [`Event::RenderCancelled`] when its Cancel is pressed or it is closed any other way, which
+    /// leaves it open. `None` closes it.
+    ShowRenderProgress(Option<RenderProgress>),
     /// Dispatch [`Event::Autosave`] after the delay. The app asks for one at a time.
     Autosave { after: Duration },
     /// Close the window and end the application.
@@ -311,6 +332,10 @@ pub enum Command {
     UnpinPanel,
     /// Reload files on each selected Reader.
     Reload,
+    /// Stops playback and renders the selected Writers, or every active Writer if none is
+    /// selected, over the stage's frames on the device evaluation is on, from the session as it
+    /// is, unsaved edits included, without saving.
+    Render,
     /// Activates the selected nodes if the first is inactive, and deactivates them otherwise.
     ToggleActive,
     Undo,
@@ -346,6 +371,22 @@ pub enum Command {
     FirstFrame,
     /// Stops playback and goes to the timeline's last frame.
     LastFrame,
+}
+
+/// Something to tell the artist, as [`Request::ShowMessage`] shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub severity: Severity,
+    pub text: String,
+    /// Said under the text, one line each, or nothing.
+    pub detail: String,
+}
+
+/// How a [`Message`] is marked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Warning,
+    Error,
 }
 
 /// The keys the window uses. The pane under the pointer receives all but the slot keys.
@@ -562,6 +603,10 @@ pub struct App {
     /// What is known of each frame of the viewed node.
     marks: Marks,
     autosave: Autosave,
+    /// Hands what other threads tell to the GUI thread.
+    waker: Waker,
+    /// The render running, after File › Render.
+    rendering: Option<Rendering>,
     shell: Shell,
 }
 
@@ -614,7 +659,7 @@ impl App {
                 },
                 move |copy| deliver.wake(Notice::Copied(copy)),
             ),
-            scanner: Scanner::new(waker),
+            scanner: Scanner::new(waker.clone()),
             choices: Vec::new(),
             viewing: Viewing::default(),
             followed: None,
@@ -635,6 +680,8 @@ impl App {
             ahead_sent: Vec::new(),
             marks: Marks::default(),
             autosave: Autosave::default(),
+            waker,
+            rendering: None,
             shell: Shell {
                 project: Some((project_name(None), false)),
                 ..Shell::default()
@@ -818,6 +865,9 @@ impl App {
             Event::Answered(answer) => self.answered(answer),
             Event::Started => self.offer_untitled_autosave(),
             Event::Autosave => self.autosave_if_idle(),
+            Event::Rendering(report) => self.render_reported(report),
+            Event::RenderEnded(end) => self.render_ended(end),
+            Event::RenderCancelled => self.cancel_render(),
         };
         self.after_change(requests)
     }
@@ -1310,6 +1360,7 @@ impl App {
                 self.pinned = None;
                 Vec::new()
             }
+            Command::Render => self.render(),
             Command::Reload => {
                 let selection = self.session.selection().to_vec();
                 self.reload(&selection)
