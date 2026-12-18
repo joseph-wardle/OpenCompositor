@@ -7,12 +7,13 @@ Two early, work-in-progress Rust projects developed together:
 
 ## Status
 
-- **Nodes:** Reader, Exposure, Merge and Blur, with undo, viewer slots and a parameters panel.
+- **Nodes:** Reader and Writer; Exposure, Saturation, Grade, Premult and Unpremult; Merge and Blur; TimeOffset and FrameHold. With undo, viewer slots and a parameters panel.
 - **Projects:** saved as native USD.
 - **Files:** EXR and PNG stills and numbered sequences, with a frame range, offset and reload.
 - **Time:** a timebar, playback forwards and backwards in real time or every frame, looping and scrubbing, from a viewer cache of reduced copies.
 - **Animation:** numeric parameters animate by USD time samples, read as other USD tools read them. Each has a key button in the panel, the timebar shows the keys of the panel's node, and Alt+Left and Alt+Right go between them.
 - **Evaluation:** on the GPU or the CPU (at the widest SIMD level the machine has), off the GUI thread. Everything but the window lives in `opencompositor-core`, which runs headless without Qt.
+- **Rendering:** a project's Writers render to numbered half-float EXR sequences, from File › Render with progress and Cancel, or headless with `--render`, on the GPU or the CPU.
 
 ## Goals
 
@@ -37,10 +38,11 @@ The window, `compositor/`, needs Qt 6 with its private headers. Arch's `qt6-base
 cargo build --workspace
 cargo run -p opencompositor
 cargo run -p opencompositor -- shot.usda   # opens a project file
+cargo run --release -p opencompositor -- --render shot.usda [--frames FIRST-LAST] [--writer NAME]...   # renders its Writers without a window
 cargo test --workspace
 ```
 
-The window must run against the Qt it was built with, and refuses to start otherwise. It draws with Vulkan; `WGPU_BACKEND` chooses another backend, and `WGPU_ADAPTER_NAME` or `WGPU_POWER_PREF` another GPU. `--cpu` evaluates on the CPU.
+The window must run against the Qt it was built with, and refuses to start otherwise. It draws with Vulkan; `WGPU_BACKEND` chooses another backend, and `WGPU_ADAPTER_NAME` or `WGPU_POWER_PREF` another GPU. `--cpu` evaluates, and renders, on the CPU.
 
 ## License
 
